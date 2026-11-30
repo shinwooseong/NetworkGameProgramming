@@ -18,6 +18,7 @@ public:
     static constexpr UINT PositionChangedMessage = WM_APP + 4; // 상대 좌표 갱신 알림
     static constexpr UINT ScoreChangedMessage = WM_APP + 5; // 점수 변경
     static constexpr UINT ItemSpawnedMessage = WM_APP + 6; // 공통 아이템 생성 알림
+    static constexpr UINT ItemPickedUpMessage = WM_APP + 7; // 아이템 획득 확정 알림
 
 
     ClientNetwork() = default;
@@ -30,9 +31,11 @@ public:
     bool RequestStart();
     void SetLocalPosition(float x, float y);
     void StopPositionUpdates();
-    void SetLocalScore(int score);  // 점수 관련
+    void SetLocalScore(int score, int itemScore = 0); // 아이템 점수를 제외한 기본 점수 송신
+    bool RequestItemPickup(std::uint32_t itemId);
     bool GetRemotePosition(Protocol::PlayerPosition& position);
     bool PopItemSpawn(Protocol::ItemSpawn& item);
+    bool PopItemPickedUp(Protocol::ItemPickedUp& item);
     void Disconnect();
 
 private:
@@ -53,6 +56,8 @@ private:
     Protocol::PlayerPosition remotePosition{};
     bool hasRemotePosition = false;
     std::queue<Protocol::ItemSpawn> itemSpawns; // 수신한 공통 아이템 생성 정보
+    std::queue<std::uint32_t> pickupRequests; // 아이템 획득 요청 대기열
+    std::queue<Protocol::ItemPickedUp> pickedUpItems; // 수신한 아이템 획득 결과
 
     int localScore = -1;        // 점수 0점인 경우 보내기 위해, -1 로 설정
     bool scorePending = false;

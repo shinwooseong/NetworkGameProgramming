@@ -5,6 +5,7 @@
 #include <stop_token>
 #include <memory>
 #include <chrono>
+#include <cstdint>
 
 struct ClientSession;
 
@@ -14,7 +15,8 @@ enum class CommandType       // 큐에 넣을 명령의 종류를 정의
     Disconnected,           // 클라이언트 연결 종료
     StartRequested,         // 게임 시작 요청
     ScoreUpdated,
-    PositionUpdated         // 플레이어 좌표 갱신
+    PositionUpdated,        // 플레이어 좌표 갱신
+    ItemPickupRequested     // 아이템 획득 요청
 };
 
 struct GameCommand           // 큐에 들어가는 명령
@@ -25,6 +27,7 @@ struct GameCommand           // 큐에 들어가는 명령
     float x = 0.0f; // 수신된 가로 좌표
     float y = 0.0f; // 수신된 세로 좌표
     int score = 0;
+    std::uint32_t itemId = 0; // 획득 요청 아이템 고유 번호
 };
 
 class GameCommandQueue

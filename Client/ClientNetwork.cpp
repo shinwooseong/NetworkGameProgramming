@@ -75,22 +75,39 @@ void ClientNetwork::StopPositionUpdates()
 {
     std::lock_guard lock(stateMutex);
     positionEnabled = false;
+    pickupRequests = {};
 }
 
-void ClientNetwork::SetLocalScore(int score)
+bool ClientNetwork::RequestItemPickup(std::uint32_t itemId)
 {
-    if (score < 0) {
+    if (sock == INVALID_SOCKET || itemId == 0)
+        return false;
+    {
+        std::lock_guard lock(stateMutex);
+        if (!positionEnabled)
+            return false;
+        pickupRequests.push(itemId);
+    }
+    sendReady.notify_one();
+    return true;
+}
+
+void ClientNetwork::SetLocalScore(int score, int itemScore)
+{
+    if (score < 0 || itemScore < 0 || itemScore > score) {
         return;
     }
+
+    const int combatScore = score - itemScore;
 
     {
         std::lock_guard lock(stateMutex);
 
-        if (localScore == score) {
+        if (localScore == combatScore) {
             return;
         }
 
-        localScore = score;
+        localScore = combatScore;
         scorePending = true;
     }
 
@@ -115,6 +132,16 @@ bool ClientNetwork::PopItemSpawn(Protocol::ItemSpawn& item)
     return true;
 }
 
+bool ClientNetwork::PopItemPickedUp(Protocol::ItemPickedUp& item)
+{
+    std::lock_guard lock(stateMutex);
+    if (pickedUpItems.empty())
+        return false;
+    item = pickedUpItems.front();
+    pickedUpItems.pop();
+    return true;
+}
+
 void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
 {
     using Clock = std::chrono::steady_clock;
@@ -126,13 +153,23 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
         Protocol::Packet packet;
         {
             std::unique_lock lock(stateMutex);
-            sendReady.wait_until(lock, stop, nextSend, [this] { return startRequested || scorePending; });
+            sendReady.wait_until(lock, stop, nextSend, [this] {
+                return startRequested || !pickupRequests.empty() || scorePending;
+            });
             if (stop.stop_requested())
                 break;
             if (startRequested)
             {
                 packet = Protocol::SerializePacket(Protocol::StartRequestPacket{Protocol::StartRequestType});
                 startRequested = false;
+            }
+            else if (!pickupRequests.empty())
+            {
+                // 획득 판정에 사용할 최신 위치의 선행 전송
+                packet = Protocol::SerializePacket(Protocol::MakePositionPacket(0, localX, localY));
+                const auto request = Protocol::MakeItemPickupRequestPacket(pickupRequests.front());
+                packet.insert(packet.end(), request.begin(), request.end());
+                pickupRequests.pop();
             }
             else if (scorePending)
             {
@@ -182,6 +219,8 @@ void ClientNetwork::Disconnect()
         positionEnabled = false;
         hasRemotePosition = false;
         itemSpawns = {};
+        pickupRequests = {};
+        pickedUpItems = {};
         localScore = -1;
         scorePending = false;
     }
@@ -202,7 +241,8 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
 {
     std::array<std::uint8_t, (std::max<int>)({
         Protocol::LobbyPacketSize, Protocol::PositionPacketSize,
-        Protocol::ScorePacketSize, Protocol::ItemSpawnPacketSize, 1})> packet{}; // 최대 수신 패킷 버퍼
+        Protocol::ScorePacketSize, Protocol::ItemSpawnPacketSize,
+        Protocol::ItemPickedUpPacketSize, 1})> packet{}; // 최대 수신 패킷 버퍼
     int filled = 0;
     int expected = 1; // 첫 바이트의 타입 선행 수신
     while (!stop.stop_requested())
@@ -226,6 +266,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             case Protocol::PlayerPositionType: expected = Protocol::PositionPacketSize; break;
             case Protocol::PlayerScoreType: expected = Protocol::ScorePacketSize; break;
             case Protocol::ItemSpawnType: expected = Protocol::ItemSpawnPacketSize; break;
+            case Protocol::ItemPickedUpType: expected = Protocol::ItemPickedUpPacketSize; break;
             default:
                 shutdown(connectedSocket, SD_BOTH);
                 PostMessageW(window_, ConnectionLostMessage, 0, 0);
@@ -289,6 +330,19 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
                 itemSpawns.push(item);
             }
             PostMessageW(window_, ItemSpawnedMessage, 0, 0);
+        }
+        else if (packet[0] == Protocol::ItemPickedUpType)
+        {
+            Protocol::ItemPickedUpPacket pickedUpPacket{};
+            std::copy_n(packet.begin(), pickedUpPacket.size(), pickedUpPacket.begin());
+            Protocol::ItemPickedUp item;
+            if (!Protocol::ReadItemPickedUp(pickedUpPacket, item))
+                break;
+            {
+                std::lock_guard lock(stateMutex);
+                pickedUpItems.push(item);
+            }
+            PostMessageW(window_, ItemPickedUpMessage, 0, 0);
         }
         filled = 0;
         expected = 1;

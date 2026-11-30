@@ -342,7 +342,7 @@ void Render::DrawResultScreen(HDC dc, int width, int height,
 void Render::DrawScores(HDC dc, int player1Score, int player2Score)
 {
     // 팀 총점 = 플레이어1 점수 + 플레이어2 점수
-    const int teamScore = player1Score + player2Score;
+    const long long teamScore = static_cast<long long>(player1Score) + player2Score;
 
     RECT panel = { 10, 10, 230, 90 };
     FillRect(dc, &panel, (HBRUSH)GetStockObject(BLACK_BRUSH));
@@ -361,7 +361,7 @@ void Render::DrawScores(HDC dc, int player1Score, int player2Score)
     TextOutW(dc, 20, 42, text, lstrlenW(text));
 
     swprintf_s(text, _countof(text),
-        L"TEAM : %d", teamScore);
+        L"TEAM : %lld", teamScore);
     TextOutW(dc, 20, 64, text, lstrlenW(text));
 
     SetTextColor(dc, oldColor);

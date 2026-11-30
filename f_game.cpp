@@ -376,6 +376,39 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
 	static GameState gameState{};
 
+    auto finishRound = [&](RoundOutcome outcome)
+    {
+        bGameClear = outcome == RoundOutcome::Won;
+        input.Reset();
+        bGameOver = true;
+        if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
+            network->StopPositionUpdates();
+        KillTimer(hWnd, 1);
+        KillTimer(hWnd, 2);
+        KillTimer(hWnd, 3);
+
+        PlaySound(NULL, 0, 0);
+        mciSendString(L"stop shotSound", NULL, 0, NULL);
+        mciSendString(L"stop hurtSound", NULL, 0, NULL);
+        mciSendString(L"stop healSound", NULL, 0, NULL);
+        mciSendString(L"stop posionSound", NULL, 0, NULL);
+        mciSendString(L"stop speedSound", NULL, 0, NULL);
+        mciSendString(L"stop reviveSound", NULL, 0, NULL);
+        mciSendString(L"stop hitSound", NULL, 0, NULL);
+        mciSendString(L"stop changeSound", NULL, 0, NULL);
+        mciSendString(L"stop meteorSound", NULL, 0, NULL);
+        mciSendString(L"stop fogSound", NULL, 0, NULL);
+
+        if (bGameClear)
+        {
+            mciSendString(L"play winSound from 0", NULL, 0, NULL);
+        }
+        else
+        {
+            mciSendString(L"play loseSound from 0", NULL, 0, NULL);
+        }
+    };
+
 	switch (iMessage) {
 	case WM_ERASEBKGND:
 		// 배경 지워서 계속 깜빡임
@@ -976,6 +1009,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
             item.type = static_cast<ItemType>(spawn.kind);
             item.x = spawn.x;
             item.y = spawn.y;
+            item.spawnY = spawn.y;
+            item.spawnedAt = std::chrono::steady_clock::now();
             item.size = 100.0f;
             gameState.itemEffects[freeSlot] = {spawn.x, spawn.y, true, 0, 30};
 
@@ -985,6 +1020,26 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
                 spawn.itemId, static_cast<unsigned int>(spawn.kind),
                 spawn.x, spawn.y, spawn.spawnTick);
             OutputDebugStringW(message);
+        }
+        InvalidateRect(hWnd, nullptr, FALSE);
+        break;
+    }
+
+    case ClientNetwork::ItemPickedUpMessage:
+    {
+        auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+        Protocol::ItemPickedUp pickedUp;
+        while (network && network->PopItemPickedUp(pickedUp))
+        {
+            if (!bGameStart || myPlayerNumber < 1 || myPlayerNumber > 2)
+                continue;
+            const WorldStep step = ApplySharedItemPickup(gameState, pickedUp.itemId,
+                static_cast<ItemType>(pickedUp.kind), pickedUp.playerNumber == myPlayerNumber);
+            for (GameEvent event : step.events)
+                PlayGameEvent(event);
+            network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
+            if (!bGameOver && step.outcome != RoundOutcome::Running)
+                finishRound(step.outcome);
         }
         InvalidateRect(hWnd, nullptr, FALSE);
         break;
@@ -1003,7 +1058,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
         {
             network->SetLocalPosition(gameState.players[0].x, gameState.players[0].y);
-            network->SetLocalScore(gameState.players[0].score);
+            network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
         }
         PlaySound(Assets::background_bgm().c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_LOOP);
         SetTimer(hWnd, 1, 17, nullptr);
@@ -1033,7 +1088,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 				ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
 				gameState.sharedItemSpawns = true;
                 if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
-                    network->SetLocalScore(gameState.players[0].score);
+                    network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
 				back_scrollY = 0.0f;
 
 				background_changed = FALSE;
@@ -1060,7 +1115,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			bGamePause = false;
             if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
             {
-                network->SetLocalScore(gameState.players[0].score);
+                network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
                 network->StopPositionUpdates();
             }
 
@@ -1130,41 +1185,17 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		{
 			const WorldStep step = UpdateWorld(gameState, bounds);
             if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
-                network->SetLocalScore(gameState.players[0].score);
+            {
+                network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
+                for (std::uint32_t itemId : step.itemPickupRequests)
+                    network->RequestItemPickup(itemId);
+            }
 			for (GameEvent event : step.events)
 				PlayGameEvent(event);
 
 			if (step.outcome != RoundOutcome::Running)
 			{
-				bGameClear = step.outcome == RoundOutcome::Won;
-				input.Reset();
-				bGameOver = true;
-                if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
-                    network->StopPositionUpdates();
-				KillTimer(hWnd, 1);
-				KillTimer(hWnd, 2);
-				KillTimer(hWnd, 3);
-
-				PlaySound(NULL, 0, 0);
-				mciSendString(L"stop shotSound", NULL, 0, NULL);
-				mciSendString(L"stop hurtSound", NULL, 0, NULL);
-				mciSendString(L"stop healSound", NULL, 0, NULL);
-				mciSendString(L"stop posionSound", NULL, 0, NULL);
-				mciSendString(L"stop speedSound", NULL, 0, NULL);
-				mciSendString(L"stop reviveSound", NULL, 0, NULL);
-				mciSendString(L"stop hitSound", NULL, 0, NULL);
-				mciSendString(L"stop changeSound", NULL, 0, NULL);
-				mciSendString(L"stop meteorSound", NULL, 0, NULL);
-				mciSendString(L"stop fogSound", NULL, 0, NULL);
-
-				if (bGameClear)
-				{
-					mciSendString(L"play winSound from 0", NULL, 0, NULL);
-				}
-				else
-				{
-					mciSendString(L"play loseSound from 0", NULL, 0, NULL);
-				}
+                finishRound(step.outcome);
 				break;
 			}
 

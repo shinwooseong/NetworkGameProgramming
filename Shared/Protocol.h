@@ -14,6 +14,8 @@ namespace Protocol
     constexpr std::uint8_t PlayerPositionType = 4; // 플레이어 좌표 메시지 번호
     constexpr std::uint8_t PlayerScoreType =    5; // 플레이어 점수 메시지 번호
     constexpr std::uint8_t ItemSpawnType =      6; // 서버의 공통 아이템 생성 메시지 번호
+    constexpr std::uint8_t ItemPickupRequestType = 7; // 클라이언트의 아이템 획득 요청 번호
+    constexpr std::uint8_t ItemPickedUpType =    8; // 서버의 아이템 획득 확정 번호
 
     enum LobbyField : int
     {
@@ -60,6 +62,24 @@ namespace Protocol
         ItemSpawnPacketSize = ItemSpawnTick + 4        // 전체 패킷 크기
     };
     using ItemSpawnPacket = std::array<std::uint8_t, ItemSpawnPacketSize>;
+
+    enum ItemPickupRequestField : int
+    {
+        ItemPickupRequestMessageType = 0,                       // 메시지 종류
+        ItemPickupRequestId,                                    // 아이템 고유 번호
+        ItemPickupRequestPacketSize = ItemPickupRequestId + 4   // 전체 패킷 크기
+    };
+    using ItemPickupRequestPacket = std::array<std::uint8_t, ItemPickupRequestPacketSize>;
+
+    enum ItemPickedUpField : int
+    {
+        ItemPickedUpMessageType = 0,                       // 메시지 종류
+        ItemPickedUpId,                                    // 아이템 고유 번호
+        ItemPickedUpPlayerNumber = ItemPickedUpId + 4,      // 획득 플레이어 번호
+        ItemPickedUpKind,                                  // 아이템 종류
+        ItemPickedUpPacketSize                             // 전체 패킷 크기
+    };
+    using ItemPickedUpPacket = std::array<std::uint8_t, ItemPickedUpPacketSize>;
 
     inline void WriteFloat(std::uint8_t* destination, float value)
     {
@@ -157,6 +177,65 @@ namespace Protocol
         Fog = 3,     // 공통 안개
         Rebirth = 4  // 부활
     };
+
+    struct ItemPickupRequest
+    {
+        std::uint32_t itemId = 0; // 획득 요청 대상 아이템 고유 번호
+    };
+    inline ItemPickupRequestPacket MakeItemPickupRequestPacket(std::uint32_t itemId)
+    {
+        ItemPickupRequestPacket packet{};
+        packet[ItemPickupRequestMessageType] = ItemPickupRequestType;
+        for (int i = 0; i < 4; ++i)
+            packet[ItemPickupRequestId + i] =
+                static_cast<std::uint8_t>(itemId >> (24 - i * 8));
+        return packet;
+    }
+    inline bool ReadItemPickupRequest(const ItemPickupRequestPacket& packet, ItemPickupRequest& request)
+    {
+        if (packet[ItemPickupRequestMessageType] != ItemPickupRequestType)
+            return false;
+
+        std::uint32_t itemId = 0;
+        for (int i = 0; i < 4; ++i)
+            itemId = (itemId << 8) | packet[ItemPickupRequestId + i];
+        request.itemId = itemId;
+        return true;
+    }
+
+    struct ItemPickedUp
+    {
+        std::uint32_t itemId = 0; // 획득 확정 아이템 고유 번호
+        std::uint8_t playerNumber = 0; // 획득 플레이어 번호 1 또는 2
+        ItemKind kind = ItemKind::Heal; // 획득 아이템 종류
+    };
+    inline ItemPickedUpPacket MakeItemPickedUpPacket(const ItemPickedUp& item)
+    {
+        ItemPickedUpPacket packet{};
+        packet[ItemPickedUpMessageType] = ItemPickedUpType;
+        for (int i = 0; i < 4; ++i)
+            packet[ItemPickedUpId + i] =
+                static_cast<std::uint8_t>(item.itemId >> (24 - i * 8));
+        packet[ItemPickedUpPlayerNumber] = item.playerNumber;
+        packet[ItemPickedUpKind] = static_cast<std::uint8_t>(item.kind);
+        return packet;
+    }
+    inline bool ReadItemPickedUp(const ItemPickedUpPacket& packet, ItemPickedUp& item)
+    {
+        if (packet[ItemPickedUpMessageType] != ItemPickedUpType ||
+            packet[ItemPickedUpPlayerNumber] < 1 || packet[ItemPickedUpPlayerNumber] > 2 ||
+            packet[ItemPickedUpKind] > static_cast<std::uint8_t>(ItemKind::Rebirth))
+            return false;
+
+        ItemPickedUp decoded{};
+        for (int i = 0; i < 4; ++i)
+            decoded.itemId = (decoded.itemId << 8) | packet[ItemPickedUpId + i];
+        decoded.playerNumber = packet[ItemPickedUpPlayerNumber];
+        decoded.kind = static_cast<ItemKind>(packet[ItemPickedUpKind]);
+        item = decoded;
+        return true;
+    }
+
     struct ItemSpawn
     {
         std::uint32_t itemId = 0; // 고유 번호

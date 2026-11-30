@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <cstdint>
+#include <chrono>
 
 constexpr int GAME_WIDTH = 800;
 constexpr int GAME_HEIGHT = 700;
@@ -16,6 +17,7 @@ struct PlayerState
     int size = 100;
     int hp = 10;
     int score = 0;
+    int itemScore = 0; // 서버에서 확정한 아이템 획득 점수
     bool alive = true;
     bool hasRebirth = false;
     bool revive = false;
@@ -92,6 +94,10 @@ enum ItemType
 struct Item
 {
     std::uint32_t id = 0; // 서버 공통 아이템 고유 번호
+    int pickupRequestTicks = 0; // 획득 요청 재전송까지의 100ms 틱
+    bool collected = false; // 서버 획득 확정 처리 여부
+    float spawnY = 0.0f; // 서버에서 수신한 최초 Y 좌표
+    std::chrono::steady_clock::time_point spawnedAt{}; // 공통 아이템 생성 정보 수신 시각
     float x, y;        // 생성 위치
     float size;        // 아이템 크기
     bool active;    // 아이템 활성화

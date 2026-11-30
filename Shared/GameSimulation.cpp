@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 
 
 namespace
@@ -280,7 +281,7 @@ bool ApplyItem(GameState& state, ItemType type, std::vector<GameEvent>& events)
     {
     case ITEM_HEAL:
         if (player.hp < 10)
-            player.hp += 2;
+            player.hp = std::min(10, player.hp + 2);
         events.push_back(GameEvent::Healed);
         break;
     case ITEM_SPEED:
@@ -296,6 +297,7 @@ bool ApplyItem(GameState& state, ItemType type, std::vector<GameEvent>& events)
         break;
     case ITEM_FOG:
         state.fogFadeIn = true;
+        state.fogFadeOut = false;
         state.fogAlpha = 0;
         state.fogTicks = 50;
         state.fogActive = true;
@@ -309,7 +311,7 @@ bool ApplyItem(GameState& state, ItemType type, std::vector<GameEvent>& events)
     return false;
 }
 
-bool CheckItemPickups(GameState& state, std::vector<GameEvent>& events)
+bool CheckItemPickups(GameState& state, WorldStep& step)
 {
     PlayerState& player = state.players[0];
     const HitBox playerBox = MakeHitBox(player.x, player.y, player.size, 10);
@@ -318,7 +320,18 @@ bool CheckItemPickups(GameState& state, std::vector<GameEvent>& events)
         if (!item.active || !Overlaps(MakeHitBox(item.x, item.y, item.size), playerBox))
             continue;
 
-        const bool died = ApplyItem(state, item.type, events);
+        if (state.sharedItemSpawns)
+        {
+            if (player.alive && player.hp > 0 && item.id != 0 && !item.collected &&
+                item.pickupRequestTicks == 0)
+            {
+                step.itemPickupRequests.push_back(item.id);
+                item.pickupRequestTicks = 5; // 동일 아이템 요청의 500ms 간격 제한
+            }
+            continue;
+        }
+
+        const bool died = ApplyItem(state, item.type, step.events);
         item.active = false;
         player.blinking = true;
         player.score += 30;
@@ -385,6 +398,44 @@ void AdvanceExplosion(Object& object)
 }
 }
 
+WorldStep ApplySharedItemPickup(GameState& state, std::uint32_t itemId,
+    ItemType type, bool isCollector)
+{
+    WorldStep step;
+    for (int i = 0; i < MAX_ITEM; ++i)
+    {
+        Item& item = state.items[i];
+        if (item.id != itemId || item.id == 0 || item.collected)
+            continue;
+
+        item.collected = true;
+        item.active = false;
+        item.pickupRequestTicks = 0;
+        state.itemEffects[i].active = false;
+
+        PlayerState& player = state.players[0];
+        if (isCollector)
+        {
+            constexpr int itemPoints = 30;
+            constexpr int maxScore = (std::numeric_limits<int>::max)();
+            const int awarded = std::min({itemPoints,
+                maxScore - player.score, maxScore - player.itemScore});
+            player.score += awarded;
+            player.itemScore += awarded;
+            player.blinking = true;
+            player.blinkTicks = 0;
+        }
+
+        if ((isCollector || type == ITEM_FOG) && ApplyItem(state, type, step.events))
+        {
+            player.alive = false;
+            step.outcome = RoundOutcome::Lost;
+        }
+        break;
+    }
+    return step;
+}
+
 void ResetGame(GameState& state, const GameBounds& bounds)
 {
     state = {};
@@ -441,9 +492,23 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
     if (hit.hit)
         step.events.push_back(GameEvent::BossHit);
 
+    if (state.sharedItemSpawns)
+    {
+        const auto now = std::chrono::steady_clock::now();
+        for (Item& item : state.items)
+        {
+            if (!item.active)
+                continue;
+            const double seconds = std::chrono::duration<double>(now - item.spawnedAt).count();
+            item.y = item.spawnY + static_cast<float>(std::max(0.0, seconds - 3.0) * (2000.0 / 31.0));
+            if (item.y > bounds.bottom)
+                item.active = false;
+        }
+    }
+
     const bool circleKilled = CheckRedCircleHits(state, step.events);
     const bool meteorKilled = CheckMeteorHit(state, step.events);
-    const bool itemKilled = CheckItemPickups(state, step.events);
+    const bool itemKilled = CheckItemPickups(state, step);
     player.alive = !(circleKilled || meteorKilled || itemKilled);
     if (hit.defeated || !player.alive)
     {
@@ -453,7 +518,7 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
 
     for (Item& item : state.items)
     {
-        if (item.active)
+        if (item.active && !state.sharedItemSpawns)
         {
             item.y += 2.0f * ObjectMoveRatio;
             if (item.y > bounds.bottom)
@@ -461,7 +526,7 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
         }
     }
     // Moving items can enter the hit box in the same tick.
-    if (CheckItemPickups(state, step.events))
+    if (CheckItemPickups(state, step))
     {
         player.alive = false;
         step.outcome = RoundOutcome::Lost;
@@ -499,11 +564,26 @@ std::vector<GameEvent> UpdateGameClock(GameState& state, const GameBounds& bound
 
     for (int i = 0; i < MAX_ITEM; ++i)
     {
+        if (state.items[i].pickupRequestTicks > 0)
+            --state.items[i].pickupRequestTicks;
         ItemEffect& effect = state.itemEffects[i];
-        if (effect.active && ++effect.animation_count >= effect.duration)
+        if (effect.active)
         {
-            effect.active = false;
-            state.items[i].active = true;
+            if (state.sharedItemSpawns)
+            {
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - state.items[i].spawnedAt).count();
+                effect.animation_count = static_cast<int>(
+                    std::min<long long>(effect.duration, std::max<long long>(0, elapsed / 100)));
+            }
+            else
+                ++effect.animation_count;
+
+            if (effect.animation_count >= effect.duration)
+            {
+                effect.active = false;
+                state.items[i].active = !state.items[i].collected;
+            }
         }
     }
     if (++state.itemTicks == 60)
