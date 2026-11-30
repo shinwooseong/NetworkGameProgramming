@@ -19,6 +19,7 @@ public:
     static constexpr UINT ScoreChangedMessage = WM_APP + 5; // 점수 변경
     static constexpr UINT ItemSpawnedMessage = WM_APP + 6; // 공통 아이템 생성 알림
     static constexpr UINT ItemPickedUpMessage = WM_APP + 7; // 아이템 획득 확정 알림
+    static constexpr UINT HpChangedMessage = WM_APP + 8; // 상대 플레이어 현재 체력 알림
 
 
     ClientNetwork() = default;
@@ -32,6 +33,7 @@ public:
     void SetLocalPosition(float x, float y);
     void StopPositionUpdates();
     void SetLocalScore(int score, int itemScore = 0); // 아이템 점수를 제외한 기본 점수 송신
+    void SetLocalHp(int hp); // 변경된 현재 체력의 즉시 송신 요청
     bool RequestItemPickup(std::uint32_t itemId);
     bool GetRemotePosition(Protocol::PlayerPosition& position);
     bool PopItemSpawn(Protocol::ItemSpawn& item);
@@ -61,6 +63,8 @@ private:
 
     int localScore = -1;        // 점수 0점인 경우 보내기 위해, -1 로 설정
     bool scorePending = false;
+    int localHp = -1; // 마지막 송신 요청 체력
+    std::queue<int> hpChanges; // 체력 변경 순서를 보존하는 송신 대기열
 
 
 };

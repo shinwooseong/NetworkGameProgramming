@@ -1,5 +1,6 @@
 ﻿#include "ClientNetwork.h"
 #include "../Shared/Protocol.h"
+#include "../Shared/GameState.h"
 #include <ws2tcpip.h>
 #include <cstdio>
 #include <chrono>
@@ -115,6 +116,21 @@ void ClientNetwork::SetLocalScore(int score, int itemScore)
 
 }
 
+void ClientNetwork::SetLocalHp(int hp)
+{
+    hp = (std::max)(0, hp);
+    if (hp > MAX_PLAYER_HP || sock == INVALID_SOCKET)
+        return;
+    {
+        std::lock_guard lock(stateMutex);
+        if (localHp == hp)
+            return;
+        localHp = hp;
+        hpChanges.push(hp);
+    }
+    sendReady.notify_one();
+}
+
 bool ClientNetwork::GetRemotePosition(Protocol::PlayerPosition& position)
 {
     std::lock_guard lock(stateMutex);
@@ -154,7 +170,7 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
         {
             std::unique_lock lock(stateMutex);
             sendReady.wait_until(lock, stop, nextSend, [this] {
-                return startRequested || !pickupRequests.empty() || scorePending;
+                return startRequested || !hpChanges.empty() || !pickupRequests.empty() || scorePending;
             });
             if (stop.stop_requested())
                 break;
@@ -162,6 +178,11 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
             {
                 packet = Protocol::SerializePacket(Protocol::StartRequestPacket{Protocol::StartRequestType});
                 startRequested = false;
+            }
+            else if (!hpChanges.empty())
+            {
+                packet = Protocol::SerializePacket(Protocol::MakeHpPacket(0, hpChanges.front()));
+                hpChanges.pop();
             }
             else if (!pickupRequests.empty())
             {
@@ -223,6 +244,8 @@ void ClientNetwork::Disconnect()
         pickedUpItems = {};
         localScore = -1;
         scorePending = false;
+        localHp = -1;
+        hpChanges = {};
     }
     if (sock != INVALID_SOCKET)
     {
@@ -242,7 +265,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
     std::array<std::uint8_t, (std::max<int>)({
         Protocol::LobbyPacketSize, Protocol::PositionPacketSize,
         Protocol::ScorePacketSize, Protocol::ItemSpawnPacketSize,
-        Protocol::ItemPickedUpPacketSize, 1})> packet{}; // 최대 수신 패킷 버퍼
+        Protocol::ItemPickedUpPacketSize, Protocol::HpPacketSize, 1})> packet{}; // 최대 수신 패킷 버퍼
     int filled = 0;
     int expected = 1; // 첫 바이트의 타입 선행 수신
     while (!stop.stop_requested())
@@ -267,6 +290,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             case Protocol::PlayerScoreType: expected = Protocol::ScorePacketSize; break;
             case Protocol::ItemSpawnType: expected = Protocol::ItemSpawnPacketSize; break;
             case Protocol::ItemPickedUpType: expected = Protocol::ItemPickedUpPacketSize; break;
+            case Protocol::PlayerHpType: expected = Protocol::HpPacketSize; break;
             default:
                 shutdown(connectedSocket, SD_BOTH);
                 PostMessageW(window_, ConnectionLostMessage, 0, 0);
@@ -343,6 +367,16 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
                 pickedUpItems.push(item);
             }
             PostMessageW(window_, ItemPickedUpMessage, 0, 0);
+        }
+        else if (packet[0] == Protocol::PlayerHpType)
+        {
+            Protocol::HpPacket hpPacket{};
+            std::copy_n(packet.begin(), hpPacket.size(), hpPacket.begin());
+            Protocol::PlayerHp health;
+            if (!Protocol::ReadHp(hpPacket, health) || health.playerNumber < 1 || health.hp > MAX_PLAYER_HP)
+                break;
+            PostMessageW(window_, HpChangedMessage,
+                static_cast<WPARAM>(health.playerNumber), static_cast<LPARAM>(health.hp));
         }
         filled = 0;
         expected = 1;

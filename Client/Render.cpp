@@ -1,5 +1,8 @@
 ﻿#include "Render.h"
 
+#include "../Shared/GameState.h"
+#include <algorithm>
+
 void Render::DrawBackground(
     HDC dc,
     CImage& image,
@@ -38,6 +41,7 @@ void Render::DrawBackground(
 void Render::DrawPlayer(HDC dc, CImage& image,
     float x, float y, int size, int hp, bool showSprite)
 {
+    const int displayHp = std::clamp(hp, 0, MAX_PLAYER_HP);
     if (showSprite && !image.IsNull())
     {
         image.Draw(dc, static_cast<int>(x), static_cast<int>(y),
@@ -45,7 +49,7 @@ void Render::DrawPlayer(HDC dc, CImage& image,
     }
 
     wchar_t text[50];
-    swprintf_s(text, _countof(text), L"player hp : %d", hp);
+    swprintf_s(text, _countof(text), L"player hp : %d", displayHp);
     TextOutW(dc, static_cast<int>(x + size),
         static_cast<int>(y + size), text, lstrlenW(text));
 
@@ -62,7 +66,7 @@ void Render::DrawPlayer(HDC dc, CImage& image,
     DeleteObject(backgroundBrush);
 
     RECT hpBar = barBackground;
-    hpBar.right = static_cast<LONG>(x + hp * 10);
+    hpBar.right = static_cast<LONG>(x + size * displayHp / MAX_PLAYER_HP);
 
     HBRUSH hpBrush = CreateSolidBrush(RGB(255, 0, 0));
     FillRect(dc, &hpBar, hpBrush);
@@ -339,12 +343,13 @@ void Render::DrawResultScreen(HDC dc, int width, int height,
     SetBkMode(dc, oldMode);
 }
 
-void Render::DrawScores(HDC dc, int player1Score, int player2Score)
+void Render::DrawScores(HDC dc, int player1Score, int player2Score,
+    int player1Hp, int player2Hp)
 {
     // 팀 총점 = 플레이어1 점수 + 플레이어2 점수
     const long long teamScore = static_cast<long long>(player1Score) + player2Score;
 
-    RECT panel = { 10, 10, 230, 90 };
+    RECT panel = { 10, 10, 360, 90 };
     FillRect(dc, &panel, (HBRUSH)GetStockObject(BLACK_BRUSH));
 
     const int oldMode = SetBkMode(dc, TRANSPARENT);
@@ -353,11 +358,13 @@ void Render::DrawScores(HDC dc, int player1Score, int player2Score)
     wchar_t text[64];
 
     swprintf_s(text, _countof(text),
-        L"PLAYER 1 : %d", player1Score);
+        L"PLAYER 1 : %d  HP : %d/%d", player1Score,
+        std::clamp(player1Hp, 0, MAX_PLAYER_HP), MAX_PLAYER_HP);
     TextOutW(dc, 20, 20, text, lstrlenW(text));
 
     swprintf_s(text, _countof(text),
-        L"PLAYER 2 : %d", player2Score);
+        L"PLAYER 2 : %d  HP : %d/%d", player2Score,
+        std::clamp(player2Hp, 0, MAX_PLAYER_HP), MAX_PLAYER_HP);
     TextOutW(dc, 20, 42, text, lstrlenW(text));
 
     swprintf_s(text, _countof(text),

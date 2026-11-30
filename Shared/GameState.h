@@ -6,6 +6,7 @@
 constexpr int GAME_WIDTH = 800;
 constexpr int GAME_HEIGHT = 700;
 constexpr int MAX_PLAYERS = 2;
+constexpr int MAX_PLAYER_HP = 10;
 constexpr int MAX_BULLET = 10;
 constexpr int MAX_REDCIRCLE = 10;
 constexpr int MAX_ITEM = 15;
@@ -15,7 +16,7 @@ struct PlayerState
     float x = 0.0f;
     float y = 0.0f;
     int size = 100;
-    int hp = 10;
+    int hp = MAX_PLAYER_HP;
     int score = 0;
     int itemScore = 0; // 서버에서 확정한 아이템 획득 점수
     bool alive = true;

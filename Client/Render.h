@@ -60,6 +60,7 @@ public:
     void DrawResultScreen(HDC dc, int width, int height,
         CImage& background, CImage& resultImage, float playTime, int score);
 
-    // 점수화면
-    void DrawScores(HDC dc, int player1Score, int player2Score);
+    // 개인 점수와 체력 및 팀 총점
+    void DrawScores(HDC dc, int player1Score, int player2Score,
+        int player1Hp, int player2Hp);
 };

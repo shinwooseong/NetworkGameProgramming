@@ -16,6 +16,7 @@ namespace Protocol
     constexpr std::uint8_t ItemSpawnType =      6; // 서버의 공통 아이템 생성 메시지 번호
     constexpr std::uint8_t ItemPickupRequestType = 7; // 클라이언트의 아이템 획득 요청 번호
     constexpr std::uint8_t ItemPickedUpType =    8; // 서버의 아이템 획득 확정 번호
+    constexpr std::uint8_t PlayerHpType =        9; // 플레이어 현재 체력 메시지 번호
 
     enum LobbyField : int
     {
@@ -80,6 +81,15 @@ namespace Protocol
         ItemPickedUpPacketSize                             // 전체 패킷 크기
     };
     using ItemPickedUpPacket = std::array<std::uint8_t, ItemPickedUpPacketSize>;
+
+    enum HpField : int
+    {
+        HpType = 0,                   // 메시지 종류
+        HpPlayerNumber,               // 플레이어 번호
+        HpValue,                      // 현재 체력 시작 위치
+        HpPacketSize = HpValue + 4    // 전체 패킷 크기 6바이트
+    };
+    using HpPacket = std::array<std::uint8_t, HpPacketSize>;
 
     inline void WriteFloat(std::uint8_t* destination, float value)
     {
@@ -281,6 +291,38 @@ namespace Protocol
             return false;
 
         item = decoded;
+        return true;
+    }
+
+    struct PlayerHp
+    {
+        std::uint8_t playerNumber = 0; // 클라이언트 송신 시 0, 서버 중계 시 실제 번호 1 또는 2
+        int hp = 0; // 변경 후 현재 체력
+    };
+    inline HpPacket MakeHpPacket(std::uint8_t playerNumber, int hp)
+    {
+        HpPacket packet{};
+        packet[HpType] = PlayerHpType;
+        packet[HpPlayerNumber] = playerNumber;
+
+        // 사망 시 음수 체력의 0 정규화 및 상위 바이트 우선 저장
+        const auto value = static_cast<std::uint32_t>(hp < 0 ? 0 : hp);
+        for (int i = 0; i < 4; ++i)
+            packet[HpValue + i] = static_cast<std::uint8_t>(value >> (24 - i * 8));
+        return packet;
+    }
+    inline bool ReadHp(const HpPacket& packet, PlayerHp& health)
+    {
+        if (packet[HpType] != PlayerHpType || packet[HpPlayerNumber] > 2)
+            return false;
+
+        std::uint32_t value = 0;
+        for (int i = 0; i < 4; ++i)
+            value = (value << 8) | packet[HpValue + i];
+        if (value > static_cast<std::uint32_t>((std::numeric_limits<int>::max)()))
+            return false;
+
+        health = { packet[HpPlayerNumber], static_cast<int>(value) };
         return true;
     }
 }

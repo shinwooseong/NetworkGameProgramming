@@ -382,7 +382,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         input.Reset();
         bGameOver = true;
         if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
+        {
+            network->SetLocalHp(gameState.players[0].hp);
             network->StopPositionUpdates();
+        }
         KillTimer(hWnd, 1);
         KillTimer(hWnd, 2);
         KillTimer(hWnd, 3);
@@ -689,8 +692,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
             if (remoteVisible)
             {
                 const PlayerState& remote = gameState.players[1];
-                render.DrawSprite(mdc, playerImage, remote.x, remote.y,
-                    remote.size, remote.size, playerImageX, playerImageY);
+                render.DrawPlayer(mdc, playerImage, remote.x, remote.y,
+                    remote.size, remote.hp, true);
                 wchar_t label[24]{};
                 swprintf_s(label, L"PLAYER %d", myPlayerNumber == 1 ? 2 : 1);
                 TextOutW(mdc, static_cast<int>(remote.x), static_cast<int>(remote.y) - 20,
@@ -857,7 +860,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			const int player2Score =
 				myPlayerNumber == 2 ? myScore : otherScore;
 
-			render.DrawScores(mdc, player1Score, player2Score);
+            const int player1Hp = myPlayerNumber == 1
+                ? gameState.players[0].hp : gameState.players[1].hp;
+            const int player2Hp = myPlayerNumber == 2
+                ? gameState.players[0].hp : gameState.players[1].hp;
+			render.DrawScores(mdc, player1Score, player2Score, player1Hp, player2Hp);
 		}
 
 		ReportFps(bGameStart && !bGameOver && !bGamePause);
@@ -908,17 +915,39 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         occupied[0] = ((lParam >> 8) & 0xff) != 0;
         occupied[1] = ((lParam >> 16) & 0xff) != 0;
         if (!occupied[0] || !occupied[1])
+        {
             remoteVisible = false;
+            gameState.players[1].hp = 0;
+            gameState.players[1].alive = false;
+        }
         InvalidateRect(hWnd, nullptr, FALSE);
         break;
 
 	case ClientNetwork::ConnectionLostMessage:
         remoteVisible = false;
+        gameState.players[1].hp = 0;
+        gameState.players[1].alive = false;
         myPlayerNumber = 0;
         hostPlayerNumber = 0;
         occupied[0] = occupied[1] = false;
         InvalidateRect(hWnd, nullptr, FALSE);
         break;
+
+    case ClientNetwork::HpChangedMessage:
+    {
+        const int playerNumber = static_cast<int>(wParam);
+        if ((bGameStart || bGameOver) &&
+            myPlayerNumber >= 1 && myPlayerNumber <= 2 &&
+            playerNumber >= 1 && playerNumber <= 2 &&
+            occupied[playerNumber - 1] && playerNumber != myPlayerNumber &&
+            lParam >= 0 && lParam <= MAX_PLAYER_HP)
+        {
+            gameState.players[1].hp = static_cast<int>(lParam);
+            gameState.players[1].alive = lParam > 0;
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+        break;
+    }
 
     case ClientNetwork::ScoreChangedMessage:
     {
@@ -1038,6 +1067,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
             for (GameEvent event : step.events)
                 PlayGameEvent(event);
             network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
+            network->SetLocalHp(gameState.players[0].hp);
             if (!bGameOver && step.outcome != RoundOutcome::Running)
                 finishRound(step.outcome);
         }
@@ -1059,6 +1089,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         {
             network->SetLocalPosition(gameState.players[0].x, gameState.players[0].y);
             network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
+            network->SetLocalHp(gameState.players[0].hp);
         }
         PlaySound(Assets::background_bgm().c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_LOOP);
         SetTimer(hWnd, 1, 17, nullptr);
@@ -1088,7 +1119,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 				ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
 				gameState.sharedItemSpawns = true;
                 if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
+                {
                     network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
+                    network->SetLocalHp(gameState.players[0].hp);
+                }
 				back_scrollY = 0.0f;
 
 				background_changed = FALSE;
@@ -1116,6 +1150,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
             if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
             {
                 network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
+                network->SetLocalHp(gameState.players[0].hp);
                 network->StopPositionUpdates();
             }
 
@@ -1187,6 +1222,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
             if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
             {
                 network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
+                network->SetLocalHp(gameState.players[0].hp);
                 for (std::uint32_t itemId : step.itemPickupRequests)
                     network->RequestItemPickup(itemId);
             }

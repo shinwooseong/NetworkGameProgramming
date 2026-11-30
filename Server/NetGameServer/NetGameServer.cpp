@@ -152,6 +152,7 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                     const std::size_t length = type == Protocol::StartRequestType ? 1 :
                         type == Protocol::PlayerPositionType ? Protocol::PositionPacketSize :
                         type == Protocol::PlayerScoreType ? Protocol::ScorePacketSize :
+                        type == Protocol::PlayerHpType ? Protocol::HpPacketSize :
                         type == Protocol::ItemPickupRequestType ? Protocol::ItemPickupRequestPacketSize : 0;
                     if (length == 0)
                     {
@@ -176,6 +177,21 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         }
                         GameCommand command{CommandType::ItemPickupRequested, slot, session};
                         command.itemId = request.itemId;
+                        queue.Push(command);
+                    }
+                    else if (type == Protocol::PlayerHpType)
+                    {
+                        Protocol::HpPacket packet{};
+                        std::copy_n(input.begin() + consumed, packet.size(), packet.begin());
+                        Protocol::PlayerHp health;
+                        if (!Protocol::ReadHp(packet, health))
+                        {
+                            invalidPacket = true;
+                            consumed = input.size();
+                            break;
+                        }
+                        GameCommand command{CommandType::HpUpdated, slot, session};
+                        command.hp = health.hp;
                         queue.Push(command);
                     }
                     else if (type == Protocol::PlayerScoreType)
@@ -361,6 +377,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
     std::array<Clock::time_point, 2> positionUpdatedAt{};
     std::array<int, 2> baseScores{};
     std::array<int, 2> itemScores{};
+    std::array<int, 2> latestHp{-1, -1}; // 최초 수신 전의 미확인 체력
     std::mt19937 itemRandom(std::random_device{}());
 
     while (!stop.stop_requested())
@@ -406,6 +423,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             positionUpdatedAt[slot] = {};
             baseScores[slot] = 0;
             itemScores[slot] = 0;
+            latestHp[slot] = -1;
             sessions[slot] = command.session; // 대기방 슬롯에 새 세션 등록
 
             if (hostPlayerNumber == 0)
@@ -439,10 +457,23 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             continue;
         }
 
+        case CommandType::HpUpdated:
+        {
+            if (!gameStarted || sessions[slot] != command.session ||
+                command.hp < 0 || command.hp > MAX_PLAYER_HP || latestHp[slot] == command.hp)
+                continue;
+            latestHp[slot] = command.hp;
+            // 송신 연결 기준 플레이어 번호와 변경 체력의 즉시 중계
+            if (const auto& other = sessions[1 - slot])
+                sendQueue.Push({other, Protocol::SerializePacket(Protocol::MakeHpPacket(
+                    static_cast<std::uint8_t>(playerNumber), command.hp))});
+            continue;
+        }
+
         case CommandType::ItemPickupRequested:
         {
             if (!gameStarted || sessions[slot] != command.session || !hasPosition[slot] ||
-                Clock::now() - positionUpdatedAt[slot] > std::chrono::seconds(1))
+                latestHp[slot] == 0 || Clock::now() - positionUpdatedAt[slot] > std::chrono::seconds(1))
                 continue;
             const auto item = std::find_if(items.begin(), items.end(),
                 [&command](const ServerItem& value) { return value.spawn.itemId == command.itemId; });
@@ -478,6 +509,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             positionUpdatedAt = {};
             baseScores.fill(0);
             itemScores.fill(0);
+            latestHp.fill(-1);
             nextItemTick = Clock::now() + std::chrono::milliseconds(100);
             for (const auto& session : sessions)
                 sendQueue.Push({session, Protocol::SerializePacket(
@@ -494,6 +526,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             positionUpdatedAt[slot] = {};
             baseScores[slot] = 0;
             itemScores[slot] = 0;
+            latestHp[slot] = -1;
             sessions[slot].reset(); // 이탈한 슬롯의 세션 참조 해제
 
             if (hostPlayerNumber == playerNumber)
