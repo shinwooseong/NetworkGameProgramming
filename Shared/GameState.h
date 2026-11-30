@@ -1,5 +1,9 @@
 ﻿#pragma once
 
+#include <cstdint>
+
+constexpr int GAME_WIDTH = 800;
+constexpr int GAME_HEIGHT = 700;
 constexpr int MAX_PLAYERS = 2;
 constexpr int MAX_BULLET = 10;
 constexpr int MAX_REDCIRCLE = 10;
@@ -87,6 +91,7 @@ enum ItemType
 
 struct Item
 {
+    std::uint32_t id = 0; // 서버 공통 아이템 고유 번호
     float x, y;        // 생성 위치
     float size;        // 아이템 크기
     bool active;    // 아이템 활성화
@@ -116,6 +121,7 @@ struct GameState
     int redCircleTicks = 0;
     int meteorTicks = 0;
     int itemTicks = 0;
+    bool sharedItemSpawns = false; // 서버 생성 정보 사용 여부
     bool fogActive = false;
     int fogTicks = 0;
     int fogAlpha = 0;

@@ -5,6 +5,7 @@
 #include <winsock2.h>
 #include <condition_variable>
 #include <mutex>
+#include <queue>
 #include "../Shared/Protocol.h"
 #pragma comment(lib, "ws2_32")
 
@@ -16,6 +17,7 @@ public:
     static constexpr UINT ConnectionLostMessage = WM_APP + 3; // 연결 종료 알림
     static constexpr UINT PositionChangedMessage = WM_APP + 4; // 상대 좌표 갱신 알림
     static constexpr UINT ScoreChangedMessage = WM_APP + 5; // 점수 변경
+    static constexpr UINT ItemSpawnedMessage = WM_APP + 6; // 공통 아이템 생성 알림
 
 
     ClientNetwork() = default;
@@ -30,6 +32,7 @@ public:
     void StopPositionUpdates();
     void SetLocalScore(int score);  // 점수 관련
     bool GetRemotePosition(Protocol::PlayerPosition& position);
+    bool PopItemSpawn(Protocol::ItemSpawn& item);
     void Disconnect();
 
 private:
@@ -49,6 +52,7 @@ private:
     float localY = 0.0f;
     Protocol::PlayerPosition remotePosition{};
     bool hasRemotePosition = false;
+    std::queue<Protocol::ItemSpawn> itemSpawns; // 수신한 공통 아이템 생성 정보
 
     int localScore = -1;        // 점수 0점인 경우 보내기 위해, -1 로 설정
     bool scorePending = false;

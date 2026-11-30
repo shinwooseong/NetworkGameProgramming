@@ -4,6 +4,7 @@
 #include <queue>
 #include <stop_token>
 #include <memory>
+#include <chrono>
 
 struct ClientSession;
 
@@ -31,6 +32,8 @@ class GameCommandQueue
 public:
     void Push(GameCommand command);
     bool WaitPop(std::stop_token stop, GameCommand& command);
+    bool WaitPopUntil(std::stop_token stop, GameCommand& command,
+        std::chrono::steady_clock::time_point deadline);
 
 private:
     std::queue<GameCommand> commands;      

@@ -24,4 +24,16 @@ bool GameCommandQueue::WaitPop(std::stop_token stop, GameCommand& command)
     command = commands.front();                 // 가장 먼저 들어온 명령 복사
     commands.pop();                             // 복사한 명령을 큐에서 제거
     return true;                                 // 명령 하나를 꺼냄
-}  
+}
+
+bool GameCommandQueue::WaitPopUntil(std::stop_token stop, GameCommand& command,
+    std::chrono::steady_clock::time_point deadline)
+{
+    std::unique_lock lock(mutex);
+    if (!ready.wait_until(lock, stop, deadline, [this] { return !commands.empty(); }))
+        return false;
+
+    command = commands.front();
+    commands.pop();
+    return true;
+}

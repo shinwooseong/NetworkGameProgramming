@@ -383,8 +383,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		return 1;
 	case WM_CREATE: {
 		srand((unsigned)time(NULL));
-		GetClientRect(hWnd, &client);
+		client = {0, 0, GAME_WIDTH, GAME_HEIGHT}; // 양쪽 클라이언트의 공통 게임 좌표계
 		ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
+		gameState.sharedItemSpawns = true;
 
 		// 게임 시작화면 배경음악
 		PlaySound(Assets::startscreen_bgm().c_str(), NULL, SND_FILENAME | SND_ASYNC | SND_LOOP);
@@ -948,11 +949,53 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		break;
 	}
 
+    case ClientNetwork::ItemSpawnedMessage:
+    {
+        auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+        Protocol::ItemSpawn spawn;
+        while (network && network->PopItemSpawn(spawn))
+        {
+            if (!bGameStart || bGameOver)
+                continue;
+
+            bool duplicate = false;
+            int freeSlot = -1;
+            for (int i = 0; i < MAX_ITEM; ++i)
+            {
+                if (gameState.items[i].id == spawn.itemId)
+                    duplicate = true;
+                if (freeSlot < 0 && !gameState.items[i].active && !gameState.itemEffects[i].active)
+                    freeSlot = i;
+            }
+            if (duplicate || freeSlot < 0)
+                continue;
+
+            Item& item = gameState.items[freeSlot];
+            item = {};
+            item.id = spawn.itemId;
+            item.type = static_cast<ItemType>(spawn.kind);
+            item.x = spawn.x;
+            item.y = spawn.y;
+            item.size = 100.0f;
+            gameState.itemEffects[freeSlot] = {spawn.x, spawn.y, true, 0, 30};
+
+            wchar_t message[160]{};
+            swprintf_s(message, _countof(message),
+                L"[ItemSpawn] Id=%u Kind=%u X=%.0f Y=%.0f Tick=%u\n",
+                spawn.itemId, static_cast<unsigned int>(spawn.kind),
+                spawn.x, spawn.y, spawn.spawnTick);
+            OutputDebugStringW(message);
+        }
+        InvalidateRect(hWnd, nullptr, FALSE);
+        break;
+    }
+
     case ClientNetwork::GameStartedMessage:
         if (bGameStart || bGameOver)
             break;
         input.Reset();
         ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
+        gameState.sharedItemSpawns = true;
         bGameStart = true;
         bGamePause = false;
         remoteVisible = false;
@@ -988,6 +1031,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 				SetTimer(hWnd, 3, 100, NULL);
 
 				ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
+				gameState.sharedItemSpawns = true;
                 if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
                     network->SetLocalScore(gameState.players[0].score);
 				back_scrollY = 0.0f;

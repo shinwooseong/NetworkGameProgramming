@@ -508,7 +508,8 @@ std::vector<GameEvent> UpdateGameClock(GameState& state, const GameBounds& bound
     }
     if (++state.itemTicks == 60)
     {
-        SpawnItem(state, bounds);
+        if (!state.sharedItemSpawns)
+            SpawnItem(state, bounds);
         state.itemTicks = 0;
     }
     if (player.speedTicks > 0 && --player.speedTicks == 0)

@@ -8,21 +8,58 @@
 
 namespace Protocol
 {
-    constexpr std::uint8_t LobbyStateType = 1; // 대기방 상태 메시지 번호
-    constexpr std::uint8_t StartRequestType = 2; // 방장 시작 요청 번호
-    constexpr std::uint8_t GameStartedType = 3; // 서버 시작 승인 번호
-    using StartRequestPacket = std::array<std::uint8_t, 1>;
-    using GameStartedPacket = std::array<std::uint8_t, 1>;
+    constexpr std::uint8_t LobbyStateType =     1; // 대기방 상태 메시지 번호
+    constexpr std::uint8_t StartRequestType =   2; // 방장 시작 요청 번호
+    constexpr std::uint8_t GameStartedType =    3; // 서버 시작 승인 번호
     constexpr std::uint8_t PlayerPositionType = 4; // 플레이어 좌표 메시지 번호
-    constexpr int PositionPacketSize = 10; // 타입 1바이트와 번호 1바이트 및 좌표 8바이트
+    constexpr std::uint8_t PlayerScoreType =    5; // 플레이어 점수 메시지 번호
+    constexpr std::uint8_t ItemSpawnType =      6; // 서버의 공통 아이템 생성 메시지 번호
+
+    enum LobbyField : int
+    {
+        LobbyType = 0,        // 메시지 종류
+        MyPlayerNumber,  // 수신자의 플레이어 번호
+        HostNumber,      // 현재 방장 번호
+        Player1Occupied, // 1번 슬롯 접속 여부
+        Player2Occupied, // 2번 슬롯 접속 여부
+        LobbyPacketSize  // 전체 패킷 크기
+    };
+    using LobbyPacket = std::array<std::uint8_t, LobbyPacketSize>;
+
+    using StartRequestPacket = std::array<std::uint8_t, 1>;
+
+    using GameStartedPacket = std::array<std::uint8_t, 1>;
+
+    enum PositionField : int
+    {
+        PositionType = 0,                     // 메시지 종류
+        PositionPlayerNumber,                 // 플레이어 번호
+        PositionX,                            // X 좌표
+        PositionY = PositionX + 4,      // Y 좌표
+        PositionPacketSize = PositionY + 4   // 전체 패킷 크기
+    };
     using PositionPacket = std::array<std::uint8_t, PositionPacketSize>;
 
-    struct PlayerPosition
+    enum ScoreField : int
     {
-        std::uint8_t playerNumber = 0;
-        float x = 0.0f;
-        float y = 0.0f;
+        ScoreType = 0,                        // 메시지 종류
+        ScorePlayerNumber,                    // 플레이어 번호
+        ScoreValue,                          // 점수
+        ScorePacketSize = ScoreValue + 4     // 전체 패킷 크기
     };
+    using ScorePacket = std::array<std::uint8_t, ScorePacketSize>;
+
+    enum ItemSpawnField : int
+    {
+        ItemSpawnMessageType = 0,                     // 메시지 종류
+        ItemSpawnId,                                  // 아이템 고유 번호
+        ItemSpawnKind = ItemSpawnId + 4,               // 아이템 종류
+        ItemSpawnX,                                   // 생성 X 좌표
+        ItemSpawnY = ItemSpawnX + 4,                   // 생성 Y 좌표 
+        ItemSpawnTick = ItemSpawnY + 4,                // 서버 생성 틱
+        ItemSpawnPacketSize = ItemSpawnTick + 4        // 전체 패킷 크기
+    };
+    using ItemSpawnPacket = std::array<std::uint8_t, ItemSpawnPacketSize>;
 
     inline void WriteFloat(std::uint8_t* destination, float value)
     {
@@ -32,7 +69,6 @@ namespace Protocol
         for (int i = 0; i < 4; ++i)
             destination[i] = static_cast<std::uint8_t>(bits >> (24 - i * 8));
     }
-
     inline float ReadFloat(const std::uint8_t* source)
     {
         std::uint32_t bits = 0;
@@ -43,75 +79,56 @@ namespace Protocol
         return value;
     }
 
+    struct PlayerPosition
+    {
+        std::uint8_t playerNumber = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+    };
     inline PositionPacket MakePositionPacket(std::uint8_t playerNumber, float x, float y)
     {
         PositionPacket packet{};
-        packet[0] = PlayerPositionType;
-        packet[1] = playerNumber;
-        WriteFloat(packet.data() + 2, x);
-        WriteFloat(packet.data() + 6, y);
+
+        packet[PositionType] = PlayerPositionType;
+        packet[PositionPlayerNumber] = playerNumber;
+
+        WriteFloat(packet.data() + PositionX, x);
+        WriteFloat(packet.data() + PositionY, y);
         return packet;
     }
-
     inline bool ReadPosition(const std::uint8_t* packet, PlayerPosition& position)
     {
         position = {packet[1], ReadFloat(packet + 2), ReadFloat(packet + 6)};
         return std::isfinite(position.x) && std::isfinite(position.y);
     }
 
-    enum LobbyField : int
-    {
-        Type = 0,        // 메시지 종류
-        MyPlayerNumber,  // 수신자의 플레이어 번호
-        HostNumber,      // 현재 방장 번호
-        Player1Occupied, // 1번 슬롯 접속 여부
-        Player2Occupied, // 2번 슬롯 접속 여부
-        LobbyPacketSize  // 전체 패킷 바이트 수
-    };
-
-    using LobbyPacket = std::array<std::uint8_t, LobbyPacketSize>;
-
     using Packet = std::vector<std::uint8_t>; // 직렬화된 송신 바이트
-
     template <std::size_t Size>
     Packet SerializePacket(const std::array<std::uint8_t, Size>& packet)
     {
         return Packet(packet.begin(), packet.end()); // 필드 순서와 길이를 보존한 바이트 복사
     }
 
-
-
-    constexpr std::uint8_t PlayerScoreType = 5;
-
-    // 타입 1바이트 + 플레이어 번호 1바이트 + 점수 4바이트
-    constexpr int ScorePacketSize = 6;
-    using ScorePacket = std::array<std::uint8_t, ScorePacketSize>;
-
     struct PlayerScore
     {
         std::uint8_t playerNumber = 0;
         int score = 0;
     };
-
-    // 나눠 담기
     inline ScorePacket MakeScorePacket(std::uint8_t playerNumber, int score)
     {
         ScorePacket packet{};
-        packet[0] = PlayerScoreType;
-        packet[1] = playerNumber;
+        packet[ScoreType] = PlayerScoreType;
+        packet[ScorePlayerNumber] = playerNumber;
 
         // 점수를 정확히 32비트인 부호 없는 정수로 바꿔서, 비트연산.
         // 점수는 음수를 보내지 않음
         const auto value = static_cast<std::uint32_t>(score);
         for (int i = 0; i < 4; ++i) {
-            packet[2 + i] = static_cast<std::uint8_t>(value >> (24 - i * 8));
+            packet[ScoreValue + i] = static_cast<std::uint8_t>(value >> (24 - i * 8));
         }
-
 
         return packet;
     }
-
-    // 다시 합치기
     inline bool ReadScore(const std::uint8_t* packet, PlayerScore& score)
     {
         std::uint32_t value = 0;
@@ -132,6 +149,59 @@ namespace Protocol
         return true;
     }
 
+    enum class ItemKind : std::uint8_t
+    {
+        Heal = 0,    // 체력 회복
+        Speed = 1,   // 이동 속도 증가
+        Meteor = 2,  // 운석
+        Fog = 3,     // 공통 안개
+        Rebirth = 4  // 부활
+    };
+    struct ItemSpawn
+    {
+        std::uint32_t itemId = 0; // 고유 번호
+        ItemKind kind = ItemKind::Heal; // 아이템 종류
+        float x = 0.0f; // 생성 X 좌표
+        float y = 0.0f; // 생성 Y 좌표
+        std::uint32_t spawnTick = 0; // 일시정지 중 증가하지 않는 서버 게임 틱
+    };
+    inline ItemSpawnPacket MakeItemSpawnPacket(const ItemSpawn& item)
+    {
+        ItemSpawnPacket packet{};
+        packet[ItemSpawnMessageType] = ItemSpawnType;
+        packet[ItemSpawnKind] = static_cast<std::uint8_t>(item.kind);
 
+        // 고유 번호와 생성 틱의 상위 바이트 우선 저장
+        for (int i = 0; i < 4; ++i)
+        {
+            packet[ItemSpawnId + i] =
+                static_cast<std::uint8_t>(item.itemId >> (24 - i * 8));
+            packet[ItemSpawnTick + i] =
+                static_cast<std::uint8_t>(item.spawnTick >> (24 - i * 8));
+        }
+        WriteFloat(packet.data() + ItemSpawnX, item.x);
+        WriteFloat(packet.data() + ItemSpawnY, item.y);
+        return packet;
+    }
+    inline bool ReadItemSpawn(const ItemSpawnPacket& packet, ItemSpawn& item)
+    {
+        if (packet[ItemSpawnMessageType] != ItemSpawnType ||
+            packet[ItemSpawnKind] > static_cast<std::uint8_t>(ItemKind::Rebirth))
+            return false;
 
+        ItemSpawn decoded{};
+        for (int i = 0; i < 4; ++i)
+        {
+            decoded.itemId = (decoded.itemId << 8) | packet[ItemSpawnId + i];
+            decoded.spawnTick = (decoded.spawnTick << 8) | packet[ItemSpawnTick + i];
+        }
+        decoded.kind = static_cast<ItemKind>(packet[ItemSpawnKind]);
+        decoded.x = ReadFloat(packet.data() + ItemSpawnX);
+        decoded.y = ReadFloat(packet.data() + ItemSpawnY);
+        if (!std::isfinite(decoded.x) || !std::isfinite(decoded.y))
+            return false;
+
+        item = decoded;
+        return true;
+    }
 }

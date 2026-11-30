@@ -3,6 +3,7 @@
 #include <ws2tcpip.h>
 #include <cstdio>
 #include <chrono>
+#include <algorithm>
 
 #pragma comment(lib, "Ws2_32.lib")
 
@@ -104,6 +105,16 @@ bool ClientNetwork::GetRemotePosition(Protocol::PlayerPosition& position)
     return hasRemotePosition;
 }
 
+bool ClientNetwork::PopItemSpawn(Protocol::ItemSpawn& item)
+{
+    std::lock_guard lock(stateMutex);
+    if (itemSpawns.empty())
+        return false;
+    item = itemSpawns.front();
+    itemSpawns.pop();
+    return true;
+}
+
 void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
 {
     using Clock = std::chrono::steady_clock;
@@ -170,6 +181,7 @@ void ClientNetwork::Disconnect()
         startRequested = false;
         positionEnabled = false;
         hasRemotePosition = false;
+        itemSpawns = {};
         localScore = -1;
         scorePending = false;
     }
@@ -188,7 +200,9 @@ void ClientNetwork::Disconnect()
 
 void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
 {
-    Protocol::PositionPacket packet{}; // 현재 서버 메시지의 최대 길이
+    std::array<std::uint8_t, (std::max<int>)({
+        Protocol::LobbyPacketSize, Protocol::PositionPacketSize,
+        Protocol::ScorePacketSize, Protocol::ItemSpawnPacketSize, 1})> packet{}; // 최대 수신 패킷 버퍼
     int filled = 0;
     int expected = 1; // 첫 바이트의 타입 선행 수신
     while (!stop.stop_requested())
@@ -211,6 +225,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             case Protocol::GameStartedType: expected = 1; break;
             case Protocol::PlayerPositionType: expected = Protocol::PositionPacketSize; break;
             case Protocol::PlayerScoreType: expected = Protocol::ScorePacketSize; break;
+            case Protocol::ItemSpawnType: expected = Protocol::ItemSpawnPacketSize; break;
             default:
                 shutdown(connectedSocket, SD_BOTH);
                 PostMessageW(window_, ConnectionLostMessage, 0, 0);
@@ -219,7 +234,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             if (filled < expected)
                 continue;
         }
-        if (packet[Protocol::Type] == Protocol::LobbyStateType)
+        if (packet[Protocol::LobbyType] == Protocol::LobbyStateType)
         {
             expected = Protocol::LobbyPacketSize;
             if (filled < expected)
@@ -233,7 +248,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
                 (packet[Protocol::Player1Occupied] << 8) | (packet[Protocol::Player2Occupied] << 16);
             PostMessageW(window_, LobbyChangedMessage, packet[Protocol::MyPlayerNumber], state);
         }
-        else if (packet[Protocol::Type] == Protocol::GameStartedType)
+        else if (packet[Protocol::LobbyType] == Protocol::GameStartedType)
         {
             OutputDebugStringA("[Game] Server approved start\n");
             PostMessageW(window_, GameStartedMessage, 0, 0);
@@ -261,6 +276,19 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             PostMessageW(window_, ScoreChangedMessage,
                 static_cast<WPARAM>(score.playerNumber),
                 static_cast<LPARAM>(score.score));
+        }
+        else if (packet[0] == Protocol::ItemSpawnType)
+        {
+            Protocol::ItemSpawnPacket spawnPacket{};
+            std::copy_n(packet.begin(), spawnPacket.size(), spawnPacket.begin());
+            Protocol::ItemSpawn item;
+            if (!Protocol::ReadItemSpawn(spawnPacket, item))
+                break;
+            {
+                std::lock_guard lock(stateMutex);
+                itemSpawns.push(item);
+            }
+            PostMessageW(window_, ItemSpawnedMessage, 0, 0);
         }
         filled = 0;
         expected = 1;

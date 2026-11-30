@@ -8,6 +8,9 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <random>
+#include <cmath>
+#include "../../Shared/GameState.h"
 #include <functional> // std::ref() 참조로 전달
 
 
@@ -86,7 +89,7 @@ void QueueLobbyState(const std::array<std::shared_ptr<ClientSession>, 2>& sessio
             continue; // 빈 슬롯 제외
 
         Protocol::LobbyPacket packet{};
-        packet[Protocol::Type] = Protocol::LobbyStateType;
+        packet[Protocol::LobbyType] = Protocol::LobbyStateType;
         packet[Protocol::MyPlayerNumber] = static_cast<std::uint8_t>(i + 1);
         packet[Protocol::HostNumber] = static_cast<std::uint8_t>(hostPlayerNumber);
         packet[Protocol::Player1Occupied] = static_cast<std::uint8_t>(sessions[0] != nullptr);
@@ -250,6 +253,41 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
     }
 }
 
+// Shared spawn rules: one attempt per 6 seconds, 3-second appearance effect.
+void QueueCommonItemSpawn(
+    const std::array<std::shared_ptr<ClientSession>, 2>& sessions,
+    SendCommandQueue& sendQueue, std::uint32_t tick, std::uint32_t& nextId,
+    std::array<std::uint32_t, MAX_ITEM>& occupiedUntil, std::mt19937& random)
+{
+    const auto slot = std::find_if(occupiedUntil.begin(), occupiedUntil.end(),
+        [tick](std::uint32_t until) { return until <= tick; });
+    if (slot == occupiedUntil.end())
+        return;
+
+    Protocol::ItemSpawn item;
+    item.itemId = nextId++;
+    item.x = static_cast<float>(std::uniform_int_distribution<int>(0, GAME_WIDTH - 51)(random));
+    item.y = static_cast<float>(std::uniform_int_distribution<int>(0, GAME_HEIGHT - 101)(random));
+    item.spawnTick = tick;
+    const int probability = std::uniform_int_distribution<int>(0, 99)(random);
+    if (probability < 20) item.kind = Protocol::ItemKind::Heal;
+    else if (probability < 45) item.kind = Protocol::ItemKind::Speed;
+    else if (probability < 50) item.kind = Protocol::ItemKind::Rebirth;
+    else if (probability < 85) item.kind = Protocol::ItemKind::Meteor;
+    else item.kind = Protocol::ItemKind::Fog;
+
+    // Slot reservation through appearance and falling beyond the screen.
+    // Original fall speed: 2 * (17 / 31) pixels per 17 ms.
+    *slot = tick + 30 + static_cast<std::uint32_t>(
+        std::ceil((GAME_HEIGHT - item.y) * 31.0 / 200.0)) + 1;
+    const auto packet = Protocol::MakeItemSpawnPacket(item);
+    for (const auto& session : sessions)
+        if (session)
+            sendQueue.Push({session, Protocol::SerializePacket(packet)});
+    std::printf("[ItemSpawn] Id=%u Kind=%u X=%.0f Y=%.0f Tick=%u\n",
+        item.itemId, static_cast<unsigned int>(item.kind), item.x, item.y, item.spawnTick);
+}
+
 void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueue& sendQueue)
 {
     std::array<std::shared_ptr<ClientSession>, 2> sessions{};   // 대기방 슬롯 두 자리
@@ -257,8 +295,32 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
     int hostPlayerNumber = 0;                                   // 방장 미지정
     GameCommand command{}; // 큐에서 꺼낸 명령
 
-    while (gameQueue.WaitPop(stop, command)) // 명령을 받을 때마다 반복
+    using Clock = std::chrono::steady_clock;
+    auto nextItemTick = Clock::now();
+    std::uint32_t itemTick = 0;
+    std::uint32_t nextItemId = 1;
+    std::array<std::uint32_t, MAX_ITEM> occupiedUntil{};
+    std::mt19937 itemRandom(std::random_device{}());
+
+    while (!stop.stop_requested())
     {
+        if (gameStarted)
+        {
+            const auto now = Clock::now();
+            while (nextItemTick <= now && !stop.stop_requested())
+            {
+                ++itemTick;
+                if (itemTick % 60 == 0)
+                    QueueCommonItemSpawn(sessions, sendQueue, itemTick,
+                        nextItemId, occupiedUntil, itemRandom);
+                nextItemTick += std::chrono::milliseconds(100);
+            }
+        }
+        const bool received = gameStarted
+            ? gameQueue.WaitPopUntil(stop, command, nextItemTick)
+            : gameQueue.WaitPop(stop, command);
+        if (!received || stop.stop_requested())
+            continue;
         const int slot = command.slot;        // 배열 인덱스 0 또는 1
         const int playerNumber = slot + 1;   // 화면 표시 번호 1 또는 2
 
@@ -312,6 +374,10 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
                 hostPlayerNumber != playerNumber || !sessions[0] || !sessions[1])
                 continue;
             gameStarted = true;
+            itemTick = 0;
+            nextItemId = 1;
+            occupiedUntil.fill(0);
+            nextItemTick = Clock::now() + std::chrono::milliseconds(100);
             for (const auto& session : sessions)
                 sendQueue.Push({session, Protocol::SerializePacket(
                     Protocol::GameStartedPacket{Protocol::GameStartedType})});
