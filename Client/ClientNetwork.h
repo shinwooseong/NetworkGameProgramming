@@ -18,6 +18,7 @@ public:
     static constexpr UINT ScoreChangedMessage = WM_APP + 5; // 점수 변경
 
 
+    static constexpr UINT BossPositionChangedMessage = WM_APP + 6;
     ClientNetwork() = default;
     ~ClientNetwork();
 
@@ -30,6 +31,7 @@ public:
     void StopPositionUpdates();
     void SetLocalScore(int score);  // 점수 관련
     bool GetRemotePosition(Protocol::PlayerPosition& position);
+    Protocol::BossPosition GetBossPosition();
     void Disconnect();
 
 private:
@@ -48,6 +50,7 @@ private:
     float localX = 0.0f;
     float localY = 0.0f;
     Protocol::PlayerPosition remotePosition{};
+    Protocol::BossPosition bossPosition{};
     bool hasRemotePosition = false;
 
     int localScore = -1;        // 점수 0점인 경우 보내기 위해, -1 로 설정

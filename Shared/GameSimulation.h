@@ -11,6 +11,12 @@ struct GameBounds
     int bottom;
 };
 
+inline constexpr GameBounds NetworkGameBounds{ 0, 0, 800, 700 };
+
+void ResetEnemy(Enemy& enemy, const GameBounds& bounds);
+void UpdateEnemyMovement(Enemy& enemy, const GameBounds& bounds);
+
+
 enum class GameEvent
 {
     BossHit, PlayerHit, Revived, Healed, SpeedStarted,

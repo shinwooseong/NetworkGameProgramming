@@ -385,6 +385,24 @@ void AdvanceExplosion(Object& object)
 }
 }
 
+void ResetEnemy(Enemy& enemy, const GameBounds& bounds)
+{
+    enemy = {};
+    enemy.size = 100;
+    enemy.x = static_cast<float>(bounds.right / 2) - enemy.size;
+    enemy.y = static_cast<float>(bounds.top + 30);
+    enemy.speed = 3.0f;
+    enemy.hp = 300;
+    ChooseEnemyDirection(enemy);
+}
+
+void UpdateEnemyMovement(Enemy& enemy, const GameBounds& bounds)
+{
+    MoveEnemy(enemy, bounds.right, 200, ObjectMoveRatio);
+}
+
+
+
 void ResetGame(GameState& state, const GameBounds& bounds)
 {
     state = {};
@@ -393,12 +411,7 @@ void ResetGame(GameState& state, const GameBounds& bounds)
     player.y = static_cast<float>(bounds.bottom - 150);
 
     Enemy& enemy = state.enemy;
-    enemy.size = 100;
-    enemy.x = static_cast<float>(bounds.right / 2 - player.size);
-    enemy.y = static_cast<float>(bounds.top + 30);
-    enemy.speed = 3.0f;
-    enemy.hp = 300;
-    ChooseEnemyDirection(enemy);
+    ResetEnemy(enemy, bounds);
 
     for (Bullet& bullet : state.bullets)
     {
@@ -431,7 +444,6 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
     WorldStep step;
     PlayerState& player = state.players[0];
     Enemy& enemy = state.enemy;
-    MoveEnemy(enemy, bounds.right, 200, ObjectMoveRatio);
     MoveBullets(state.bullets, ObjectMoveRatio);
     MoveRedCircles(state, bounds);
     MoveMeteor(state.meteor, bounds.bottom);

@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <queue>
@@ -30,7 +31,8 @@ class GameCommandQueue
 {
 public:
     void Push(GameCommand command);
-    bool WaitPop(std::stop_token stop, GameCommand& command);
+    bool WaitPop(std::stop_token stop, GameCommand& command,
+        std::chrono::steady_clock::time_point deadline);
 
 private:
     std::queue<GameCommand> commands;      

@@ -43,6 +43,31 @@ namespace Protocol
         return value;
     }
 
+    constexpr std::uint8_t BossPositionType = 6;
+    constexpr int BossPositionPacketSize = 9;
+    using BossPositionPacket = std::array<std::uint8_t, BossPositionPacketSize>;
+
+    struct BossPosition
+    {
+        float x = 0.0f;
+        float y = 0.0f;
+    };
+
+    inline BossPositionPacket MakeBossPositionPacket(float x, float y)
+    {
+        BossPositionPacket packet{};
+        packet[0] = BossPositionType;
+        WriteFloat(packet.data() + 1, x);
+        WriteFloat(packet.data() + 5, y);
+        return packet;
+    }
+
+    inline bool ReadBossPosition(const std::uint8_t* packet, BossPosition& position)
+    {
+        position = {ReadFloat(packet + 1), ReadFloat(packet + 5)};
+        return std::isfinite(position.x) && std::isfinite(position.y);
+    }
+
     inline PositionPacket MakePositionPacket(std::uint8_t playerNumber, float x, float y)
     {
         PositionPacket packet{};

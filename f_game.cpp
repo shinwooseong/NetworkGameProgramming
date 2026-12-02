@@ -383,7 +383,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		return 1;
 	case WM_CREATE: {
 		srand((unsigned)time(NULL));
-		GetClientRect(hWnd, &client);
+		client = {NetworkGameBounds.left, NetworkGameBounds.top,
+			NetworkGameBounds.right, NetworkGameBounds.bottom};
 		ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
 
 		// 게임 시작화면 배경음악
@@ -901,6 +902,22 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         break;
     }
 
+    case ClientNetwork::BossPositionChangedMessage:
+    {
+        if (!bGameStart || !occupied[0] || !occupied[1])
+            break;
+
+        auto* network = reinterpret_cast<ClientNetwork*>(
+            GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+        if (network)
+        {
+            const auto position = network->GetBossPosition();
+            gameState.enemy.x = position.x;
+            gameState.enemy.y = position.y;
+        }
+        return 0;
+    }
+
     case ClientNetwork::PositionChangedMessage:
     {
         auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
@@ -987,7 +1004,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 				SetTimer(hWnd, 2, 17, NULL);
 				SetTimer(hWnd, 3, 100, NULL);
 
+				const Protocol::BossPosition bossPosition{gameState.enemy.x, gameState.enemy.y};
 				ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
+				gameState.enemy.x = bossPosition.x;
+				gameState.enemy.y = bossPosition.y;
                 if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
                     network->SetLocalScore(gameState.players[0].score);
 				back_scrollY = 0.0f;

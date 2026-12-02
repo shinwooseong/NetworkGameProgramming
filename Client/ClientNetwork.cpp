@@ -104,6 +104,12 @@ bool ClientNetwork::GetRemotePosition(Protocol::PlayerPosition& position)
     return hasRemotePosition;
 }
 
+Protocol::BossPosition ClientNetwork::GetBossPosition()
+{
+    std::lock_guard lock(stateMutex);
+    return bossPosition;
+}
+
 void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
 {
     using Clock = std::chrono::steady_clock;
@@ -170,6 +176,7 @@ void ClientNetwork::Disconnect()
         startRequested = false;
         positionEnabled = false;
         hasRemotePosition = false;
+        bossPosition = {};
         localScore = -1;
         scorePending = false;
     }
@@ -211,6 +218,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             case Protocol::GameStartedType: expected = 1; break;
             case Protocol::PlayerPositionType: expected = Protocol::PositionPacketSize; break;
             case Protocol::PlayerScoreType: expected = Protocol::ScorePacketSize; break;
+            case Protocol::BossPositionType: expected = Protocol::BossPositionPacketSize; break;
             default:
                 shutdown(connectedSocket, SD_BOTH);
                 PostMessageW(window_, ConnectionLostMessage, 0, 0);
@@ -261,6 +269,18 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             PostMessageW(window_, ScoreChangedMessage,
                 static_cast<WPARAM>(score.playerNumber),
                 static_cast<LPARAM>(score.score));
+        }
+        else if (packet[0] == Protocol::BossPositionType)
+        {
+            Protocol::BossPosition position;
+            if (!Protocol::ReadBossPosition(packet.data(), position))
+                break;
+
+            {
+                std::lock_guard lock(stateMutex);
+                bossPosition = position;
+            }
+            PostMessageW(window_, BossPositionChangedMessage, 0, 0);
         }
         filled = 0;
         expected = 1;

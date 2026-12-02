@@ -10,18 +10,20 @@ void GameCommandQueue::Push(GameCommand command)
     ready.notify_one();                         // 게임 연산 스레드 깨우기
 }
 
-bool GameCommandQueue::WaitPop(std::stop_token stop, GameCommand& command)
+bool GameCommandQueue::WaitPop(std::stop_token stop, GameCommand& command,
+    std::chrono::steady_clock::time_point deadline)
 {
-    std::unique_lock<std::mutex> lock(mutex);    // 큐 잠금
+    std::unique_lock lock(mutex);
+    const auto hasCommand = [this] { return !commands.empty(); };
+    const bool available =
+        deadline == (std::chrono::steady_clock::time_point::max)()
+            ? ready.wait(lock, stop, hasCommand)
+            : ready.wait_until(lock, stop, deadline, hasCommand);
 
-    if (!ready.wait(lock, stop, [this] {
-        return !commands.empty();           // 꺼낼 명령이 생기면 대기 종료
-        }))
-    {
-        return false;                            // 종료 요청을 받았고 큐가 빔
-    }
+    if (!available || stop.stop_requested())
+        return false;
 
-    command = commands.front();                 // 가장 먼저 들어온 명령 복사
-    commands.pop();                             // 복사한 명령을 큐에서 제거
-    return true;                                 // 명령 하나를 꺼냄
-}  
+    command = commands.front();
+    commands.pop();
+    return true;
+}

@@ -13,6 +13,7 @@
 
 #include "GameCommandQueue.h"
 #include "SendCommandQueue.h"
+#include "../../Shared/GameSimulation.h"
 
 #define SERVERPORT 9000
 #define BUFSIZE    1024
@@ -255,10 +256,37 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
     std::array<std::shared_ptr<ClientSession>, 2> sessions{};   // 대기방 슬롯 두 자리
     bool gameStarted = false; // 중복 시작 요청 차단
     int hostPlayerNumber = 0;                                   // 방장 미지정
-    GameCommand command{}; // 큐에서 꺼낸 명령
+    using Clock = std::chrono::steady_clock;
+    constexpr auto bossInterval = std::chrono::milliseconds(17);
+    auto nextBossUpdate = (Clock::time_point::max)();
+    Enemy boss{};
+    GameCommand command{};
 
-    while (gameQueue.WaitPop(stop, command)) // 명령을 받을 때마다 반복
+    const auto sendBossPosition = [&]
     {
+        const auto packet = Protocol::SerializePacket(
+            Protocol::MakeBossPositionPacket(boss.x, boss.y));
+        for (const auto& session : sessions)
+            sendQueue.Push({session, packet});
+    };
+
+    while (!stop.stop_requested())
+    {
+        const bool updateBoss = gameStarted && sessions[0] && sessions[1];
+        if (updateBoss && Clock::now() >= nextBossUpdate)
+        {
+            UpdateEnemyMovement(boss, NetworkGameBounds);
+            sendBossPosition();
+
+            nextBossUpdate += bossInterval;
+            if (nextBossUpdate <= Clock::now())
+                nextBossUpdate = Clock::now() + bossInterval;
+        }
+
+        const auto deadline = updateBoss ? nextBossUpdate : (Clock::time_point::max)();
+        if (!gameQueue.WaitPop(stop, command, deadline))
+            continue;
+
         const int slot = command.slot;        // 배열 인덱스 0 또는 1
         const int playerNumber = slot + 1;   // 화면 표시 번호 1 또는 2
 
@@ -312,9 +340,12 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
                 hostPlayerNumber != playerNumber || !sessions[0] || !sessions[1])
                 continue;
             gameStarted = true;
+            ResetEnemy(boss, NetworkGameBounds);
+            nextBossUpdate = Clock::now() + bossInterval;
             for (const auto& session : sessions)
                 sendQueue.Push({session, Protocol::SerializePacket(
                     Protocol::GameStartedPacket{Protocol::GameStartedType})});
+            sendBossPosition();
             std::printf("[Game] Start approved for both players\n");
             continue;
 
