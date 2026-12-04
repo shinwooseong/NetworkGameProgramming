@@ -2,6 +2,7 @@
 #include "GameState.h"
 #include "InputCommand.h"
 #include <vector>
+#include <array>
 
 struct GameBounds
 {
@@ -15,6 +16,10 @@ inline constexpr GameBounds NetworkGameBounds{ 0, 0, 800, 700 };
 
 void ResetEnemy(Enemy& enemy, const GameBounds& bounds);
 void UpdateEnemyMovement(Enemy& enemy, const GameBounds& bounds);
+
+bool SpawnBossShot(GameState& state, const PlayerState& target);
+
+std::array<int, MAX_PLAYERS> UpdateBossShots(GameState& state, const GameBounds& bounds);
 
 
 enum class GameEvent

@@ -107,7 +107,9 @@ bool ClientNetwork::GetRemotePosition(Protocol::PlayerPosition& position)
 Protocol::BossPosition ClientNetwork::GetBossPosition()
 {
     std::lock_guard lock(stateMutex);
-    return bossPosition;
+    const auto position = bossPosition;
+    bossPosition.hits = 0;
+    return position;
 }
 
 void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
@@ -195,7 +197,7 @@ void ClientNetwork::Disconnect()
 
 void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
 {
-    Protocol::PositionPacket packet{}; // 현재 서버 메시지의 최대 길이
+    Protocol::BossPositionPacket packet{};
     int filled = 0;
     int expected = 1; // 첫 바이트의 타입 선행 수신
     while (!stop.stop_requested())
@@ -278,6 +280,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
 
             {
                 std::lock_guard lock(stateMutex);
+                position.hits += bossPosition.hits;
                 bossPosition = position;
             }
             PostMessageW(window_, BossPositionChangedMessage, 0, 0);

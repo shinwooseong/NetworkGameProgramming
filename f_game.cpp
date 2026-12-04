@@ -914,6 +914,26 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
             const auto position = network->GetBossPosition();
             gameState.enemy.x = position.x;
             gameState.enemy.y = position.y;
+
+            if (!bGameOver)
+                gameState.pendingBossShotHits += position.hits;
+
+            for (int i = 0; i < MAX_REDCIRCLE; ++i)
+            {
+                const auto& received = position.shots[i];
+                Obstacle& shot = gameState.redCircles[i];
+                shot.active = received.status == 1;
+                shot.explosion = received.status >= 2;
+                shot.x = received.x;
+                shot.y = received.y;
+
+                if (shot.explosion)
+                {
+                    shot.exploX = received.x;
+                    shot.exploY = received.y;
+                    shot.explosionCnt = received.status - 2;
+                }
+            }
         }
         return 0;
     }

@@ -113,7 +113,7 @@ struct GameState
     ItemEffect itemEffects[MAX_ITEM]{};
 
     float playTime = 0.0f;
-    int redCircleTicks = 0;
+    int pendingBossShotHits = 0;
     int meteorTicks = 0;
     int itemTicks = 0;
     bool fogActive = false;

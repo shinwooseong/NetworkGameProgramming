@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include "GameState.h"
 
 namespace Protocol
 {
@@ -44,28 +45,69 @@ namespace Protocol
     }
 
     constexpr std::uint8_t BossPositionType = 6;
-    constexpr int BossPositionPacketSize = 9;
+    constexpr int BossShotEntrySize = 9;
+    constexpr int BossPositionPacketSize = 10 + MAX_REDCIRCLE * BossShotEntrySize;
     using BossPositionPacket = std::array<std::uint8_t, BossPositionPacketSize>;
+
+    struct BossShotFrame
+    {
+        // 0 = empty, 1 = moving, 2-4 = explosion frames
+        std::uint8_t status = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+    };
 
     struct BossPosition
     {
         float x = 0.0f;
         float y = 0.0f;
+        int hits = 0;
+        std::array<BossShotFrame, MAX_REDCIRCLE> shots{};
     };
 
-    inline BossPositionPacket MakeBossPositionPacket(float x, float y)
+    inline BossPositionPacket MakeBossPositionPacket(const GameState& state, int hits)
     {
         BossPositionPacket packet{};
         packet[0] = BossPositionType;
-        WriteFloat(packet.data() + 1, x);
-        WriteFloat(packet.data() + 5, y);
+        WriteFloat(packet.data() + 1, state.enemy.x);
+        WriteFloat(packet.data() + 5, state.enemy.y);
+        packet[9] = static_cast<std::uint8_t>(hits);
+
+        for (int i = 0; i < MAX_REDCIRCLE; ++i)
+        {
+            const Obstacle& shot = state.redCircles[i];
+            auto* entry = packet.data() + 10 + i * BossShotEntrySize;
+            if (shot.active)
+                entry[0] = 1;
+            else if (shot.explosion)
+                entry[0] = static_cast<std::uint8_t>(2 + shot.explosionCnt / 6);
+            else
+                continue;
+
+            WriteFloat(entry + 1, shot.x);
+            WriteFloat(entry + 5, shot.y);
+        }
         return packet;
     }
 
-    inline bool ReadBossPosition(const std::uint8_t* packet, BossPosition& position)
+    inline bool ReadBossPosition(const std::uint8_t* packet, BossPosition& state)
     {
-        position = {ReadFloat(packet + 1), ReadFloat(packet + 5)};
-        return std::isfinite(position.x) && std::isfinite(position.y);
+        state.x = ReadFloat(packet + 1);
+        state.y = ReadFloat(packet + 5);
+        state.hits = packet[9];
+        if (!std::isfinite(state.x) || !std::isfinite(state.y) ||
+            state.hits > MAX_REDCIRCLE)
+            return false;
+
+        for (int i = 0; i < MAX_REDCIRCLE; ++i)
+        {
+            const auto* entry = packet + 10 + i * BossShotEntrySize;
+            auto& shot = state.shots[i];
+            shot = {entry[0], ReadFloat(entry + 1), ReadFloat(entry + 5)};
+            if (shot.status > 4 || !std::isfinite(shot.x) || !std::isfinite(shot.y))
+                return false;
+        }
+        return true;
     }
 
     inline PositionPacket MakePositionPacket(std::uint8_t playerNumber, float x, float y)

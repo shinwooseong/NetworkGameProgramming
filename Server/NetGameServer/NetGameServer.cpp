@@ -259,15 +259,19 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
     using Clock = std::chrono::steady_clock;
     constexpr auto bossInterval = std::chrono::milliseconds(17);
     auto nextBossUpdate = (Clock::time_point::max)();
-    Enemy boss{};
+    GameState bossWorld{};
+    auto nextBossShot = (Clock::time_point::max)();
+    int targetSlot = 0;
+    int shotsAtTarget = 0;
     GameCommand command{};
 
-    const auto sendBossPosition = [&]
+    const auto sendBossPosition = [&](const std::array<int, MAX_PLAYERS>& hits)
     {
-        const auto packet = Protocol::SerializePacket(
-            Protocol::MakeBossPositionPacket(boss.x, boss.y));
-        for (const auto& session : sessions)
-            sendQueue.Push({session, packet});
+        for (int slot = 0; slot < MAX_PLAYERS; ++slot)
+        {
+            sendQueue.Push({sessions[slot], Protocol::SerializePacket(
+                Protocol::MakeBossPositionPacket(bossWorld, hits[slot]))});
+        }
     };
 
     while (!stop.stop_requested())
@@ -275,8 +279,22 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
         const bool updateBoss = gameStarted && sessions[0] && sessions[1];
         if (updateBoss && Clock::now() >= nextBossUpdate)
         {
-            UpdateEnemyMovement(boss, NetworkGameBounds);
-            sendBossPosition();
+            UpdateEnemyMovement(bossWorld.enemy, NetworkGameBounds);
+            const auto hits = UpdateBossShots(bossWorld, NetworkGameBounds);
+
+            const auto now = Clock::now();
+            if (now >= nextBossShot)
+            {
+                nextBossShot = now + std::chrono::seconds(1);
+                if (SpawnBossShot(bossWorld, bossWorld.players[targetSlot]) &&
+                    ++shotsAtTarget == 3)
+                {
+                    targetSlot = 1 - targetSlot;
+                    shotsAtTarget = 0;
+                }
+            }
+
+            sendBossPosition(hits);
 
             nextBossUpdate += bossInterval;
             if (nextBossUpdate <= Clock::now())
@@ -317,6 +335,10 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
         case CommandType::PositionUpdated:
             if (!gameStarted || sessions[slot] != command.session)
                 continue;
+            bossWorld.players[slot].x = std::clamp(command.x, 0.0f,
+                static_cast<float>(NetworkGameBounds.right));
+            bossWorld.players[slot].y = std::clamp(command.y, 0.0f,
+                static_cast<float>(NetworkGameBounds.bottom));
             if (const auto& other = sessions[1 - slot])
                 sendQueue.Push({other, Protocol::SerializePacket(Protocol::MakePositionPacket(
                     static_cast<std::uint8_t>(playerNumber), command.x, command.y))});
@@ -340,12 +362,18 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
                 hostPlayerNumber != playerNumber || !sessions[0] || !sessions[1])
                 continue;
             gameStarted = true;
-            ResetEnemy(boss, NetworkGameBounds);
+            ResetGame(bossWorld, NetworkGameBounds);
+            bossWorld.players[1] = bossWorld.players[0];
+            bossWorld.players[0].x -= 70.0f;
+            bossWorld.players[1].x += 70.0f;
+            targetSlot = 0;
+            shotsAtTarget = 0;
             nextBossUpdate = Clock::now() + bossInterval;
+            nextBossShot = Clock::now() + std::chrono::seconds(1);
             for (const auto& session : sessions)
                 sendQueue.Push({session, Protocol::SerializePacket(
                     Protocol::GameStartedPacket{Protocol::GameStartedType})});
-            sendBossPosition();
+            sendBossPosition({});
             std::printf("[Game] Start approved for both players\n");
             continue;
 
