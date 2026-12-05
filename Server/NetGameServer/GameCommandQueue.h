@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <queue>
@@ -15,6 +16,8 @@ enum class CommandType       // 큐에 넣을 명령의 종류를 정의
     Disconnected,           // 클라이언트 연결 종료
     StartRequested,         // 게임 시작 요청
     ScoreUpdated,
+    BossHitReported,
+    BossHpTestRequested,
     PositionUpdated,        // 플레이어 좌표 갱신
     ItemPickupRequested,    // 아이템 획득 요청
     HpUpdated               // 플레이어 체력 변경
@@ -30,14 +33,14 @@ struct GameCommand           // 큐에 들어가는 명령
     int score = 0;
     std::uint32_t itemId = 0; // 획득 요청 아이템 고유 번호
     int hp = 0; // 변경 후 현재 체력
+    int bossHits = 0;
 };
 
 class GameCommandQueue
 {
 public:
     void Push(GameCommand command);
-    bool WaitPop(std::stop_token stop, GameCommand& command);
-    bool WaitPopUntil(std::stop_token stop, GameCommand& command,
+    bool WaitPop(std::stop_token stop, GameCommand& command,
         std::chrono::steady_clock::time_point deadline);
 
 private:

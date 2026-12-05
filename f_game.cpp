@@ -289,47 +289,7 @@ int fog_image_W, fog_image_H;
 // 보스 체력에 따른 배경변화!
 // 일정 체력에 도달 시 바로 배경이 변하면 부자연스러워서
 // AlphaBlend() 함수 이용하여서 자연스럽게 구현해보았습니다!
-bool background_changed = FALSE;
-bool start_fade = FALSE;
-bool end_fade = FALSE;
 int fade_alpha = 0;
-
-void Change_Background_Fade(int enemyHp)
-{
-	if (!background_changed && !start_fade && enemyHp <= 200)	// 체력 도달
-	{
-		start_fade = true;
-		end_fade = true;
-
-		mciSendString(L"play changeSound from 0", NULL, 0, NULL);
-	}
-
-	if (start_fade)
-	{
-		// 페이드 아웃(어두워지기)
-		if (end_fade)
-		{
-			fade_alpha += 5;	// 화면 변화 속도
-			if (fade_alpha >= 255)
-			{
-				fade_alpha = 255;
-				current_back = 1;
-				end_fade = FALSE;
-			}
-		}
-		// 페이드 인(밝아지기)
-		else
-		{
-			fade_alpha -= 5;
-			if (fade_alpha <= 0)
-			{
-				fade_alpha = 0;
-				start_fade = false;
-				background_changed = true;
-			}
-		}
-	}
-}
 
 void PlayGameEvent(GameEvent event)
 {
@@ -366,6 +326,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
     static int myPlayerNumber = 0; // 서버 배정 플레이어 번호
     static int hostPlayerNumber = 0; // 현재 방장 번호
+    static int creditedBossHits = 0;
+    static bool bossFinishBonusAwarded = false;
     static bool remoteVisible = false; // 상대 기체 좌표 수신 여부
     static bool occupied[2]{}; // 로비 슬롯 접속 여부
 	static bool bGameStart; // 게임시작을 위한 변수 => START BOX 누를시 시작
@@ -419,7 +381,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		return 1;
 	case WM_CREATE: {
 		srand((unsigned)time(NULL));
-		client = {0, 0, GAME_WIDTH, GAME_HEIGHT}; // 양쪽 클라이언트의 공통 게임 좌표계
+		client = {NetworkGameBounds.left, NetworkGameBounds.top,
+			NetworkGameBounds.right, NetworkGameBounds.bottom};
 		ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
 		gameState.sharedItemSpawns = true;
 
@@ -554,7 +517,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
 		// 배경 초기화
 		current_back = 0;
-		background_changed = FALSE;
+		fade_alpha = 0;
 
 
 		break;
@@ -637,7 +600,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			CImage& resultImage = bGameClear ? GameClearBGImage : GameOverImage;
 
 			render.DrawResultScreen(mdc, client.right, client.bottom,
-				GameEndBGImage, resultImage, gameState.playTime, player.score);
+				GameEndBGImage, resultImage, gameState.playTime, player.score,
+                gameState.enemy.hp > 0);
 
 		}
 
@@ -807,7 +771,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 					static_cast<BYTE>(gameState.fogAlpha));
 			}
 
-			if (fade_alpha > 0 && !background_changed)
+			if (fade_alpha > 0)
 			{
 				render.DrawFade(mdc, client.right, client.bottom,
 					static_cast<BYTE>(fade_alpha));
@@ -964,6 +928,82 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         break;
     }
 
+    case ClientNetwork::BossPositionChangedMessage:
+    {
+        if (!bGameStart || !occupied[0] || !occupied[1])
+            break;
+
+        auto* network = reinterpret_cast<ClientNetwork*>(
+            GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+        if (network)
+        {
+            const auto position = network->GetBossPosition();
+            gameState.enemy.x = position.x;
+            gameState.enemy.y = position.y;
+            gameState.enemy.hp = position.hp;
+
+            const int nextBackground =
+                position.phaseTicks >= BossFadeHalfTicks ? 1 : 0;
+            if (nextBackground != current_back)
+            {
+                current_back = nextBackground;
+                if (!bGameOver && current_back == 1)
+                    mciSendString(L"play changeSound from 0", nullptr, 0, nullptr);
+            }
+
+            const int fadeTicks = position.phaseTicks <= BossFadeHalfTicks
+                ? position.phaseTicks
+                : BossFadeTotalTicks - position.phaseTicks;
+            fade_alpha = fadeTicks * 255 / BossFadeHalfTicks;
+
+            const bool meteorStarted =
+                !gameState.meteor.meteorActive && position.meteor.meteorActive;
+            const float meteorSize = gameState.meteor.size;
+            gameState.meteor = position.meteor;
+            gameState.meteor.size = meteorSize;
+            if (meteorStarted && !bGameOver)
+                PlayGameEvent(GameEvent::MeteorStarted);
+
+            int scoreAdded = (position.creditedHits - creditedBossHits) * 10;
+            creditedBossHits = position.creditedHits;
+            if (position.finishingPlayer != 0 &&
+                position.finishingPlayer == myPlayerNumber && !bossFinishBonusAwarded)
+            {
+                scoreAdded += 100;
+                bossFinishBonusAwarded = true;
+            }
+
+            if (scoreAdded > 0)
+            {
+                gameState.players[0].score += scoreAdded;
+                network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
+            }
+
+            if (!bGameOver)
+                gameState.pendingBossShotHits += position.hits;
+
+            for (int i = 0; i < MAX_REDCIRCLE; ++i)
+            {
+                const auto& received = position.shots[i];
+                Obstacle& shot = gameState.redCircles[i];
+                shot.active = received.status == 1;
+                shot.explosion = received.status >= 2;
+                shot.x = received.x;
+                shot.y = received.y;
+
+                if (shot.explosion)
+                {
+                    shot.exploX = received.x;
+                    shot.exploY = received.y;
+                    shot.explosionCnt = received.status - 2;
+                }
+            }
+        }
+        if (gameState.enemy.hp == 0 && !bGameOver)
+            finishRound(RoundOutcome::Won);
+        return 0;
+    }
+
     case ClientNetwork::PositionChangedMessage:
     {
         auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
@@ -1083,6 +1123,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         gameState.sharedItemSpawns = true;
         bGameStart = true;
         bGamePause = false;
+        creditedBossHits = 0;
+        bossFinishBonusAwarded = false;
         remoteVisible = false;
         gameState.players[0].x += myPlayerNumber == 1 ? -70.0f : 70.0f;
         if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
@@ -1104,6 +1146,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		{
 			if (wParam == VK_RETURN)  // Enter 눌렀을 때 재시작
 			{
+                if (gameState.enemy.hp == 0)
+                    break;
+
 				// 1) 상태 플래그 리셋
 				input.Reset();
 				bGameOver = false;
@@ -1116,8 +1161,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 				SetTimer(hWnd, 2, 17, NULL);
 				SetTimer(hWnd, 3, 100, NULL);
 
+				const Enemy previousBoss = gameState.enemy;
+				const Meteor previousMeteor = gameState.meteor;
 				ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
 				gameState.sharedItemSpawns = true;
+				gameState.enemy.x = previousBoss.x;
+				gameState.enemy.y = previousBoss.y;
+				gameState.enemy.hp = previousBoss.hp;
+				gameState.meteor = previousMeteor;
                 if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
                 {
                     network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
@@ -1125,11 +1176,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
                 }
 				back_scrollY = 0.0f;
 
-				background_changed = FALSE;
-				start_fade = FALSE;
-				end_fade = FALSE;
-				fade_alpha = 0;
-				current_back = 0;
 			}
 			else if (wParam == VK_ESCAPE)  // Esc 눌러서 종료
 			{
@@ -1138,6 +1184,24 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			break;
 		}
 
+
+#ifdef _DEBUG
+        if (wParam == VK_OEM_6)
+        {
+            const bool repeated = (lParam & (1LL << 30)) != 0;
+            if (!repeated && bGameStart && !bGameOver && !bGamePause &&
+                gameState.enemy.hp > BossPhaseTwoHp)
+            {
+                if (auto* network = reinterpret_cast<ClientNetwork*>(
+                    GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
+                {
+                    network->RequestBossHpTest();
+                }
+            }
+
+            break;
+        }
+#endif
 
 		// 테스트용 게임 클리어 키 [
 		if (wParam == VK_OEM_4 && bGameStart)
@@ -1221,6 +1285,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			const WorldStep step = UpdateWorld(gameState, bounds);
             if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
             {
+                network->ReportBossHits(step.bossHits);
                 network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
                 network->SetLocalHp(gameState.players[0].hp);
                 for (std::uint32_t itemId : step.itemPickupRequests)
@@ -1235,7 +1300,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 				break;
 			}
 
-			Change_Background_Fade(gameState.enemy.hp);
 			// 위에서 아래로
 			back_scrollY += back_scroll_speed * OBJECT_MOVE_RATIO;
 			if (back_scrollY >= back[current_back].GetHeight())

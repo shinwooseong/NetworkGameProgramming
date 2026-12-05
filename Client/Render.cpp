@@ -308,7 +308,7 @@ void Render::DrawStartScreen(HDC dc, int width, int height,
 
 
 void Render::DrawResultScreen(HDC dc, int width, int height,
-    CImage& background, CImage& resultImage, float playTime, int score)
+    CImage& background, CImage& resultImage, float playTime, int score, bool canRestart)
 {
     const int centerX = width / 2;
     const int centerY = height / 2;
@@ -328,7 +328,9 @@ void Render::DrawResultScreen(HDC dc, int width, int height,
 
     const int oldMode = SetBkMode(dc, TRANSPARENT);
 
-    const wchar_t message[] = L"Press Enter to Restart / Esc to Quit";
+    const wchar_t* message = canRestart
+        ? L"Press Enter to Restart / Esc to Quit"
+        : L"Press Esc to Quit";
     TextOutW(dc, centerX - 110, centerY + 50, message, lstrlenW(message));
 
     wchar_t timeText[64];

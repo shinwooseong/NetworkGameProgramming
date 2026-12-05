@@ -16,6 +16,7 @@
 
 #include "GameCommandQueue.h"
 #include "SendCommandQueue.h"
+#include "../../Shared/GameSimulation.h"
 
 #define SERVERPORT 9000
 #define BUFSIZE    1024
@@ -153,7 +154,9 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         type == Protocol::PlayerPositionType ? Protocol::PositionPacketSize :
                         type == Protocol::PlayerScoreType ? Protocol::ScorePacketSize :
                         type == Protocol::PlayerHpType ? Protocol::HpPacketSize :
-                        type == Protocol::ItemPickupRequestType ? Protocol::ItemPickupRequestPacketSize : 0;
+                        type == Protocol::ItemPickupRequestType ? Protocol::ItemPickupRequestPacketSize :
+                        type == Protocol::BossHitReportType ? Protocol::BossHitReportPacketSize :
+                        type == Protocol::BossHpTestRequestType ? 1 : 0;
                     if (length == 0)
                     {
                         invalidPacket = true;
@@ -193,6 +196,22 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         GameCommand command{CommandType::HpUpdated, slot, session};
                         command.hp = health.hp;
                         queue.Push(command);
+                    }
+                    else if (type == Protocol::BossHpTestRequestType)
+                    {
+#ifdef _DEBUG
+                        queue.Push({CommandType::BossHpTestRequested, slot, session});
+#endif
+                    }
+                    else if (type == Protocol::BossHitReportType)
+                    {
+                        const int hits = input[consumed + 1];
+                        if (hits > 0 && hits <= MAX_BULLET)
+                        {
+                            GameCommand hit{CommandType::BossHitReported, slot, session};
+                            hit.bossHits = hits;
+                            queue.Push(hit);
+                        }
                     }
                     else if (type == Protocol::PlayerScoreType)
                     {
@@ -365,9 +384,17 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
     std::array<std::shared_ptr<ClientSession>, 2> sessions{};   // 대기방 슬롯 두 자리
     bool gameStarted = false; // 중복 시작 요청 차단
     int hostPlayerNumber = 0;                                   // 방장 미지정
-    GameCommand command{}; // 큐에서 꺼낸 명령
-
     using Clock = std::chrono::steady_clock;
+    constexpr auto bossInterval = std::chrono::milliseconds(17);
+    auto nextBossUpdate = (Clock::time_point::max)();
+    GameState bossWorld{};
+    std::array<int, MAX_PLAYERS> creditedBossHits{};
+    int finishingPlayer = 0;
+    auto nextBossShot = (Clock::time_point::max)();
+    int targetSlot = 0;
+    int shotsAtTarget = 0;
+    GameCommand command{};
+
     auto nextItemTick = Clock::now();
     std::uint32_t itemTick = 0;
     std::uint32_t nextItemId = 1;
@@ -380,9 +407,46 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
     std::array<int, 2> latestHp{-1, -1}; // 최초 수신 전의 미확인 체력
     std::mt19937 itemRandom(std::random_device{}());
 
+    const auto sendBossPosition = [&](const std::array<int, MAX_PLAYERS>& hits)
+    {
+        for (int slot = 0; slot < MAX_PLAYERS; ++slot)
+        {
+            sendQueue.Push({sessions[slot], Protocol::SerializePacket(
+                Protocol::MakeBossPositionPacket(
+                    bossWorld, hits[slot], creditedBossHits[slot], finishingPlayer))});
+        }
+    };
+
     while (!stop.stop_requested())
     {
-        if (gameStarted)
+        const bool roundActive =
+            gameStarted && sessions[0] && sessions[1] && bossWorld.enemy.hp > 0;
+        if (roundActive && Clock::now() >= nextBossUpdate)
+        {
+            UpdateEnemyMovement(bossWorld.enemy, NetworkGameBounds);
+            auto hits = UpdateBossShots(bossWorld, NetworkGameBounds);
+            UpdateBossPhaseAndMeteor(bossWorld, NetworkGameBounds, hits);
+
+            const auto now = Clock::now();
+            if (now >= nextBossShot)
+            {
+                nextBossShot = now + std::chrono::seconds(1);
+                if (SpawnBossShot(bossWorld, bossWorld.players[targetSlot]) &&
+                    ++shotsAtTarget == 3)
+                {
+                    targetSlot = 1 - targetSlot;
+                    shotsAtTarget = 0;
+                }
+            }
+
+            sendBossPosition(hits);
+
+            nextBossUpdate += bossInterval;
+            if (nextBossUpdate <= Clock::now())
+                nextBossUpdate = Clock::now() + bossInterval;
+        }
+
+        if (roundActive)
         {
             const auto now = Clock::now();
             while (nextItemTick <= now && !stop.stop_requested())
@@ -394,11 +458,12 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
                 nextItemTick += std::chrono::milliseconds(100);
             }
         }
-        const bool received = gameStarted
-            ? gameQueue.WaitPopUntil(stop, command, nextItemTick)
-            : gameQueue.WaitPop(stop, command);
-        if (!received || stop.stop_requested())
+        const auto deadline = roundActive
+            ? (std::min)(nextBossUpdate, nextItemTick)
+            : (Clock::time_point::max)();
+        if (!gameQueue.WaitPop(stop, command, deadline))
             continue;
+
         const int slot = command.slot;        // 배열 인덱스 0 또는 1
         const int playerNumber = slot + 1;   // 화면 표시 번호 1 또는 2
 
@@ -442,6 +507,10 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             positions[slot] = {static_cast<std::uint8_t>(playerNumber), command.x, command.y};
             hasPosition[slot] = true;
             positionUpdatedAt[slot] = Clock::now();
+            bossWorld.players[slot].x = std::clamp(command.x, 0.0f,
+                static_cast<float>(NetworkGameBounds.right));
+            bossWorld.players[slot].y = std::clamp(command.y, 0.0f,
+                static_cast<float>(NetworkGameBounds.bottom));
             if (const auto& other = sessions[1 - slot])
                 sendQueue.Push({other, Protocol::SerializePacket(Protocol::MakePositionPacket(
                     static_cast<std::uint8_t>(playerNumber), command.x, command.y))});
@@ -496,6 +565,43 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             continue;
         }
 
+        case CommandType::BossHpTestRequested:
+#ifdef _DEBUG
+            if (gameStarted && sessions[0] && sessions[1] &&
+                sessions[slot] == command.session &&
+                bossWorld.enemy.hp > BossPhaseTwoHp)
+            {
+                bossWorld.enemy.hp = BossPhaseTwoHp + 1;
+                sendBossPosition({});
+            }
+#endif
+            continue;
+
+        case CommandType::BossHitReported:
+        {
+            if (!gameStarted || !sessions[0] || !sessions[1] ||
+                sessions[slot] != command.session || bossWorld.enemy.hp == 0)
+                continue;
+
+            const int acceptedHits = (std::min)(command.bossHits, bossWorld.enemy.hp);
+            creditedBossHits[slot] += acceptedHits;
+            bossWorld.enemy.hp -= acceptedHits;
+
+            if (bossWorld.enemy.hp == 0)
+            {
+                finishingPlayer = playerNumber;
+                bossWorld.meteor = {};
+                for (auto& shot : bossWorld.redCircles)
+                {
+                    shot.active = false;
+                    shot.explosion = false;
+                }
+            }
+
+            sendBossPosition({});
+            continue;
+        }
+
         case CommandType::StartRequested:
             if (gameStarted || sessions[slot] != command.session ||
                 hostPlayerNumber != playerNumber || !sessions[0] || !sessions[1])
@@ -511,9 +617,20 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             itemScores.fill(0);
             latestHp.fill(-1);
             nextItemTick = Clock::now() + std::chrono::milliseconds(100);
+            ResetGame(bossWorld, NetworkGameBounds);
+            creditedBossHits = {};
+            finishingPlayer = 0;
+            bossWorld.players[1] = bossWorld.players[0];
+            bossWorld.players[0].x -= 70.0f;
+            bossWorld.players[1].x += 70.0f;
+            targetSlot = 0;
+            shotsAtTarget = 0;
+            nextBossUpdate = Clock::now() + bossInterval;
+            nextBossShot = Clock::now() + std::chrono::seconds(1);
             for (const auto& session : sessions)
                 sendQueue.Push({session, Protocol::SerializePacket(
                     Protocol::GameStartedPacket{Protocol::GameStartedType})});
+            sendBossPosition({});
             std::printf("[Game] Start approved for both players\n");
             continue;
 

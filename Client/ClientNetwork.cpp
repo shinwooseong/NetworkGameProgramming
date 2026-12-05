@@ -79,6 +79,30 @@ void ClientNetwork::StopPositionUpdates()
     pickupRequests = {};
 }
 
+
+void ClientNetwork::RequestBossHpTest()
+{
+    {
+        std::lock_guard lock(stateMutex);
+        bossHpTestRequested = true;
+    }
+    sendReady.notify_one();
+}
+
+void ClientNetwork::ReportBossHits(int hits)
+{
+    if (hits <= 0)
+        return;
+
+    {
+        std::lock_guard lock(stateMutex);
+        pendingBossHits += hits;
+    }
+
+    sendReady.notify_one();
+}
+
+
 bool ClientNetwork::RequestItemPickup(std::uint32_t itemId)
 {
     if (sock == INVALID_SOCKET || itemId == 0)
@@ -138,6 +162,7 @@ bool ClientNetwork::GetRemotePosition(Protocol::PlayerPosition& position)
     return hasRemotePosition;
 }
 
+
 bool ClientNetwork::PopItemSpawn(Protocol::ItemSpawn& item)
 {
     std::lock_guard lock(stateMutex);
@@ -158,6 +183,15 @@ bool ClientNetwork::PopItemPickedUp(Protocol::ItemPickedUp& item)
     return true;
 }
 
+Protocol::BossPosition ClientNetwork::GetBossPosition()
+{
+    std::lock_guard lock(stateMutex);
+    const auto position = bossPosition;
+    bossPosition.hits = 0;
+    return position;
+
+}
+
 void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
 {
     using Clock = std::chrono::steady_clock;
@@ -170,7 +204,8 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
         {
             std::unique_lock lock(stateMutex);
             sendReady.wait_until(lock, stop, nextSend, [this] {
-                return startRequested || !hpChanges.empty() || !pickupRequests.empty() || scorePending;
+                return startRequested || !hpChanges.empty() || !pickupRequests.empty() ||
+                    scorePending || pendingBossHits > 0 || bossHpTestRequested;
             });
             if (stop.stop_requested())
                 break;
@@ -191,6 +226,19 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
                 const auto request = Protocol::MakeItemPickupRequestPacket(pickupRequests.front());
                 packet.insert(packet.end(), request.begin(), request.end());
                 pickupRequests.pop();
+            }
+            else if (bossHpTestRequested)
+            {
+                packet = {Protocol::BossHpTestRequestType};
+                bossHpTestRequested = false;
+            }
+            else if (pendingBossHits > 0)
+            {
+                const int hits = (std::min)(pendingBossHits, MAX_BULLET);
+                packet = Protocol::SerializePacket(Protocol::BossHitReportPacket{
+                    Protocol::BossHitReportType, static_cast<std::uint8_t>(hits)
+                    });
+                pendingBossHits -= hits;
             }
             else if (scorePending)
             {
@@ -237,6 +285,7 @@ void ClientNetwork::Disconnect()
     {
         std::lock_guard lock(stateMutex);
         startRequested = false;
+        bossHpTestRequested = false;
         positionEnabled = false;
         hasRemotePosition = false;
         itemSpawns = {};
@@ -246,6 +295,8 @@ void ClientNetwork::Disconnect()
         scorePending = false;
         localHp = -1;
         hpChanges = {};
+        bossPosition = {};
+        pendingBossHits = 0;
     }
     if (sock != INVALID_SOCKET)
     {
@@ -265,7 +316,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
     std::array<std::uint8_t, (std::max<int>)({
         Protocol::LobbyPacketSize, Protocol::PositionPacketSize,
         Protocol::ScorePacketSize, Protocol::ItemSpawnPacketSize,
-        Protocol::ItemPickedUpPacketSize, Protocol::HpPacketSize, 1})> packet{}; // 최대 수신 패킷 버퍼
+        Protocol::ItemPickedUpPacketSize, Protocol::HpPacketSize, Protocol::BossPositionPacketSize})> packet{}; // 최대 수신 패킷 버퍼
     int filled = 0;
     int expected = 1; // 첫 바이트의 타입 선행 수신
     while (!stop.stop_requested())
@@ -291,6 +342,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             case Protocol::ItemSpawnType: expected = Protocol::ItemSpawnPacketSize; break;
             case Protocol::ItemPickedUpType: expected = Protocol::ItemPickedUpPacketSize; break;
             case Protocol::PlayerHpType: expected = Protocol::HpPacketSize; break;
+            case Protocol::BossPositionType: expected = Protocol::BossPositionPacketSize; break;
             default:
                 shutdown(connectedSocket, SD_BOTH);
                 PostMessageW(window_, ConnectionLostMessage, 0, 0);
@@ -377,6 +429,19 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
                 break;
             PostMessageW(window_, HpChangedMessage,
                 static_cast<WPARAM>(health.playerNumber), static_cast<LPARAM>(health.hp));
+        }
+        else if (packet[0] == Protocol::BossPositionType)
+        {
+            Protocol::BossPosition position;
+            if (!Protocol::ReadBossPosition(packet.data(), position))
+                break;
+
+            {
+                std::lock_guard lock(stateMutex);
+                position.hits += bossPosition.hits;
+                bossPosition = position;
+            }
+            PostMessageW(window_, BossPositionChangedMessage, 0, 0);
         }
         filled = 0;
         expected = 1;

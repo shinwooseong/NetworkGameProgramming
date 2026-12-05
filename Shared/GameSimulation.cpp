@@ -9,12 +9,6 @@ namespace
 {
 constexpr float ObjectMoveRatio = 17.0f / 31.0f;
 
-struct BulletHitResult
-{
-    bool hit = false;
-    bool defeated = false;
-};
-
 // 플레이어 이동계산
 void MovePlayer(float& x, float& y, float size, float speed,
     const InputCommand& command,
@@ -72,12 +66,11 @@ void MoveBullets(Bullet(&bullets)[MAX_BULLET], float moveRatio)
 
 
 // 총알과 보스 충돌 처리
-BulletHitResult CheckEnemyBulletCollision(
+int CheckEnemyBulletCollision(
     Bullet(&bullets)[MAX_BULLET],
-    float enemyX, float enemyY, float enemySize,
-    int& enemyHp, int& score)
+    float enemyX, float enemyY, float enemySize)
 {
-    BulletHitResult result;
+    int hits = 0;
 
     const int enemyLeft = static_cast<int>(enemyX);
     const int enemyTop = static_cast<int>(enemyY);
@@ -101,21 +94,12 @@ BulletHitResult CheckEnemyBulletCollision(
         if (!overlaps)
             continue;
 
-        --enemyHp;
-        score += 10;
-        result.hit = true;
+        ++hits;
 
         bullet.active = false;
         bullet.explosion = true;
         bullet.exploX = bullet.x;
         bullet.exploY = bullet.y;
-
-        if (enemyHp == 0)
-        {
-            score += 100;
-            result.defeated = true;
-            return result;
-        }
     }
 
     for (Bullet& bullet : bullets)
@@ -132,7 +116,7 @@ BulletHitResult CheckEnemyBulletCollision(
         }
     }
 
-    return result;
+    return hits;
 }
 
 // 보스가 다음에 움직일 방향 무작위 지정
@@ -228,51 +212,20 @@ bool ApplyObstacleHit(PlayerState& player, std::vector<GameEvent>& events)
     return player.hp <= 0;
 }
 
-bool CheckRedCircleHits(GameState& state, std::vector<GameEvent>& events)
+bool ApplyBossShotHits(GameState& state, std::vector<GameEvent>& events)
 {
-    PlayerState& player = state.players[0];
-    const Enemy& enemy = state.enemy;
-    const HitBox playerBox = MakeHitBox(player.x, player.y, player.size, 20);
-    for (Obstacle& circle : state.redCircles)
+    const int hits = state.pendingBossShotHits;
+    state.pendingBossShotHits = 0;
+
+    for (int i = 0; i < hits; ++i)
     {
-        if (!circle.active || !Overlaps(MakeHitBox(circle.x, circle.y, circle.size), playerBox))
-            continue;
-
-        if (ApplyObstacleHit(player, events))
+        if (ApplyObstacleHit(state.players[0], events))
             return true;
-
-        circle.active = false;
-        circle.explosion = true;
-        circle.exploX = circle.x;
-        circle.exploY = circle.y;
-        circle.explosionCnt = 0;
-        circle.x = enemy.x + enemy.size / 2;
-        circle.y = enemy.y + enemy.size;
     }
+
     return false;
 }
 
-bool CheckMeteorHit(GameState& state, std::vector<GameEvent>& events)
-{
-    PlayerState& player = state.players[0];
-    Meteor& meteor = state.meteor;
-    if (!meteor.meteorActive || !Overlaps(MakeHitBox(meteor.x, meteor.y, meteor.size, 20),
-        MakeHitBox(player.x, player.y, player.size)))
-        return false;
-
-    if (ApplyObstacleHit(player, events))
-        return true;
-
-    meteor.meteorActive = false;
-    meteor.lineActive = false;
-    meteor.lineY = 0;
-    meteor.explosion = true;
-    meteor.exploX = meteor.x + meteor.size / 2;
-    meteor.exploY = meteor.y;
-    meteor.explosionCnt = 0;
-    meteor.y = 0;
-    return false;
-}
 
 bool ApplyItem(GameState& state, ItemType type, std::vector<GameEvent>& events)
 {
@@ -341,26 +294,6 @@ bool CheckItemPickups(GameState& state, WorldStep& step)
     return false;
 }
 
-void SpawnRedCircle(GameState& state)
-{
-    const PlayerState& player = state.players[0];
-    const Enemy& enemy = state.enemy;
-    for (Obstacle& circle : state.redCircles)
-    {
-        if (circle.active)
-            continue;
-
-        circle.active = true;
-        circle.x = enemy.x + enemy.size / 2 - 10;
-        circle.y = enemy.y + enemy.size - 10;
-        const float vx = player.x + player.size / 2 - circle.x;
-        const float vy = player.y + player.size / 2 - circle.y;
-        const float length = std::sqrt(vx * vx + vy * vy);
-        circle.dx = length > 0 ? vx / length : 0.0f;
-        circle.dy = length > 0 ? vy / length : 1.0f;
-        break;
-    }
-}
 
 void SpawnItem(GameState& state, const GameBounds& bounds)
 {
@@ -436,6 +369,89 @@ WorldStep ApplySharedItemPickup(GameState& state, std::uint32_t itemId,
     return step;
 }
 
+void ResetEnemy(Enemy& enemy, const GameBounds& bounds)
+{
+    enemy = {};
+    enemy.size = 100;
+    enemy.x = static_cast<float>(bounds.right / 2) - enemy.size;
+    enemy.y = static_cast<float>(bounds.top + 30);
+    enemy.speed = 3.0f;
+    enemy.hp = BossMaxHp;
+    ChooseEnemyDirection(enemy);
+}
+
+void UpdateEnemyMovement(Enemy& enemy, const GameBounds& bounds)
+{
+    MoveEnemy(enemy, bounds.right, 200, ObjectMoveRatio);
+}
+// 기존 SpawnRedCircle() 삭제 후
+bool SpawnBossShot(GameState& state, const PlayerState& target)
+{
+    const Enemy& enemy = state.enemy;
+
+    for (Obstacle& shot : state.redCircles)
+    {
+        if (shot.active || shot.explosion)
+            continue;
+
+        shot.active = true;
+        shot.x = enemy.x + enemy.size / 2 - 10;
+        shot.y = enemy.y + enemy.size - 10;
+
+        const float vx = target.x + target.size / 2 - shot.x;
+        const float vy = target.y + target.size / 2 - shot.y;
+        const float length = std::sqrt(vx * vx + vy * vy);
+
+        shot.dx = length > 0 ? vx / length : 0.0f;
+        shot.dy = length > 0 ? vy / length : 1.0f;
+        return true;
+    }
+
+    return false;
+}
+
+// 보스 쏘는 방식 변경
+// 원래       -> 각 클라이언트 화면의 플레이어를 향해 발사함.
+// 수정 후    -> 서버가 1, 1, 1 -> 2, 2, 2 이런 순으로 1초마다 한발씩 발사
+std::array<int, MAX_PLAYERS> UpdateBossShots(GameState& state, const GameBounds& bounds)
+{
+    std::array<int, MAX_PLAYERS> hits{};
+    MoveRedCircles(state, bounds);
+
+    for (Obstacle& shot : state.redCircles)
+    {
+        if (shot.explosion && ++shot.explosionCnt >= 18) {
+            shot.explosion = false;
+
+        }
+
+        if (!shot.active) {
+            continue;
+
+        }
+
+        const HitBox shotBox = MakeHitBox(shot.x, shot.y, shot.size);
+
+        for (int slot = 0; slot < MAX_PLAYERS; ++slot)
+        {
+            const PlayerState& player = state.players[slot];
+            if (!Overlaps(shotBox, MakeHitBox(player.x, player.y, player.size, 20))) {
+                continue;
+            }
+
+            ++hits[slot];
+            shot.active = false;
+            shot.explosion = true;
+            shot.explosionCnt = 0;
+            break;
+        }
+    }
+
+    return hits;
+}
+
+
+
 void ResetGame(GameState& state, const GameBounds& bounds)
 {
     state = {};
@@ -444,12 +460,7 @@ void ResetGame(GameState& state, const GameBounds& bounds)
     player.y = static_cast<float>(bounds.bottom - 150);
 
     Enemy& enemy = state.enemy;
-    enemy.size = 100;
-    enemy.x = static_cast<float>(bounds.right / 2 - player.size);
-    enemy.y = static_cast<float>(bounds.top + 30);
-    enemy.speed = 3.0f;
-    enemy.hp = 300;
-    ChooseEnemyDirection(enemy);
+    ResetEnemy(enemy, bounds);
 
     for (Bullet& bullet : state.bullets)
     {
@@ -482,14 +493,18 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
     WorldStep step;
     PlayerState& player = state.players[0];
     Enemy& enemy = state.enemy;
-    MoveEnemy(enemy, bounds.right, 200, ObjectMoveRatio);
     MoveBullets(state.bullets, ObjectMoveRatio);
-    MoveRedCircles(state, bounds);
-    MoveMeteor(state.meteor, bounds.bottom);
 
-    const BulletHitResult hit = CheckEnemyBulletCollision(
-        state.bullets, enemy.x, enemy.y, enemy.size, enemy.hp, player.score);
-    if (hit.hit)
+    if (enemy.hp == 0)
+    {
+        step.outcome = RoundOutcome::Won;
+        return step;
+    }
+
+    step.bossHits = CheckEnemyBulletCollision(
+        state.bullets, enemy.x, enemy.y, enemy.size);
+
+    if (step.bossHits > 0)
         step.events.push_back(GameEvent::BossHit);
 
     if (state.sharedItemSpawns)
@@ -506,13 +521,12 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
         }
     }
 
-    const bool circleKilled = CheckRedCircleHits(state, step.events);
-    const bool meteorKilled = CheckMeteorHit(state, step.events);
+    const bool circleKilled = ApplyBossShotHits(state, step.events);
     const bool itemKilled = CheckItemPickups(state, step);
-    player.alive = !(circleKilled || meteorKilled || itemKilled);
-    if (hit.defeated || !player.alive)
+    player.alive = !(circleKilled || itemKilled);
+    if (!player.alive)
     {
-        step.outcome = hit.defeated ? RoundOutcome::Won : RoundOutcome::Lost;
+        step.outcome = RoundOutcome::Lost;
         return step;
     }
 
@@ -538,29 +552,9 @@ std::vector<GameEvent> UpdateGameClock(GameState& state, const GameBounds& bound
 {
     std::vector<GameEvent> events;
     PlayerState& player = state.players[0];
-    Meteor& meteor = state.meteor;
     state.playTime += 0.1;
 
-    if (++state.redCircleTicks == 10)
-    {
-        SpawnRedCircle(state);
-        state.redCircleTicks = 0;
-    }
-    if (state.enemy.hp <= 200 && !meteor.lineActive && ++state.meteorTicks >= 10)
-    {
-        meteor.lineActive = true;
-        meteor.x = static_cast<float>(10 + std::rand() % std::max(1, bounds.right - 100));
-        state.meteorTicks = 0;
-    }
-    if (meteor.lineActive)
-    {
-        meteor.lineY += 30;
-        if (meteor.lineY >= bounds.bottom)
-        {
-            meteor.meteorActive = true;
-            events.push_back(GameEvent::MeteorStarted);
-        }
-    }
+
 
     for (int i = 0; i < MAX_ITEM; ++i)
     {
@@ -621,9 +615,6 @@ std::vector<GameEvent> UpdateGameClock(GameState& state, const GameBounds& bound
         }
     }
 
-    for (Obstacle& circle : state.redCircles)
-        AdvanceExplosion(circle);
-    AdvanceExplosion(meteor);
 
     if (player.blinking && ++player.blinkTicks == 30)
     {
@@ -645,4 +636,82 @@ std::vector<GameEvent> UpdateGameClock(GameState& state, const GameBounds& bound
         }
     }
     return events;
+}
+
+void UpdateBossPhaseAndMeteor(GameState& state, const GameBounds& bounds, std::array<int, MAX_PLAYERS>& hits)
+{
+    if (state.enemy.hp > BossPhaseTwoHp)
+        return;
+
+    if (state.bossPhaseTicks < BossFadeTotalTicks)
+        ++state.bossPhaseTicks;
+
+    constexpr int meteorWaitTicks = 59; // 59 × 17ms ≈ 1초
+    constexpr int warningStepTicks = 6; // 6 × 17ms ≈ 100ms
+    constexpr int explosionFrameTicks = 6;
+    constexpr int explosionFrames = 3;
+
+    Meteor& meteor = state.meteor;
+
+    if (meteor.explosion &&
+        ++meteor.explosionCnt >= explosionFrameTicks * explosionFrames)
+    {
+        meteor.explosion = false;
+        meteor.explosionCnt = 0;
+    }
+
+    if (!meteor.lineActive)
+    {
+        if (++state.meteorTicks < meteorWaitTicks)
+            return;
+
+        state.meteorTicks = 0;
+        meteor.lineActive = true;
+        meteor.lineY = 30;
+        meteor.delayCnt = 0;
+        meteor.y = 0.0f;
+        meteor.animationCnt = 0;
+        meteor.x = static_cast<float>(
+            10 + std::rand() % std::max(1, bounds.right - 100));
+        return;
+    }
+
+    if (!meteor.meteorActive)
+    {
+        if (++meteor.delayCnt >= warningStepTicks)
+        {
+            meteor.delayCnt = 0;
+            meteor.lineY = std::min(meteor.lineY + 30, bounds.bottom);
+            if (meteor.lineY >= bounds.bottom)
+                meteor.meteorActive = true;
+        }
+        return;
+    }
+
+    MoveMeteor(meteor, bounds.bottom);
+    if (!meteor.meteorActive)
+        return;
+
+    const HitBox meteorBox = MakeHitBox(meteor.x, meteor.y, meteor.size, 20);
+    bool collided = false;
+    for (int slot = 0; slot < MAX_PLAYERS; ++slot)
+    {
+        const PlayerState& player = state.players[slot];
+        if (Overlaps(meteorBox, MakeHitBox(player.x, player.y, player.size)))
+        {
+            ++hits[slot];
+            collided = true;
+        }
+    }
+
+    if (collided)
+    {
+        meteor.meteorActive = false;
+        meteor.lineActive = false;
+        meteor.lineY = 0;
+        meteor.explosion = true;
+        meteor.explosionCnt = 0;
+    }
+
+
 }

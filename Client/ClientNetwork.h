@@ -22,6 +22,7 @@ public:
     static constexpr UINT HpChangedMessage = WM_APP + 8; // 상대 플레이어 현재 체력 알림
 
 
+    static constexpr UINT BossPositionChangedMessage = WM_APP + 9;
     ClientNetwork() = default;
     ~ClientNetwork();
 
@@ -32,12 +33,18 @@ public:
     bool RequestStart();
     void SetLocalPosition(float x, float y);
     void StopPositionUpdates();
+
     void SetLocalScore(int score, int itemScore = 0); // 아이템 점수를 제외한 기본 점수 송신
     void SetLocalHp(int hp); // 변경된 현재 체력의 즉시 송신 요청
     bool RequestItemPickup(std::uint32_t itemId);
     bool GetRemotePosition(Protocol::PlayerPosition& position);
     bool PopItemSpawn(Protocol::ItemSpawn& item);
     bool PopItemPickedUp(Protocol::ItemPickedUp& item);
+
+	void ReportBossHits(int hits);  // 보스 명중 보고
+    Protocol::BossPosition GetBossPosition();
+    void RequestBossHpTest();
+
     void Disconnect();
 
 private:
@@ -52,10 +59,12 @@ private:
     std::mutex stateMutex;
     std::condition_variable_any sendReady;
     bool startRequested = false;
+    bool bossHpTestRequested = false;
     bool positionEnabled = false;
     float localX = 0.0f;
     float localY = 0.0f;
     Protocol::PlayerPosition remotePosition{};
+    Protocol::BossPosition bossPosition{};
     bool hasRemotePosition = false;
     std::queue<Protocol::ItemSpawn> itemSpawns; // 수신한 공통 아이템 생성 정보
     std::queue<std::uint32_t> pickupRequests; // 아이템 획득 요청 대기열
@@ -66,5 +75,7 @@ private:
     int localHp = -1; // 마지막 송신 요청 체력
     std::queue<int> hpChanges; // 체력 변경 순서를 보존하는 송신 대기열
 
+
+	int pendingBossHits = 0;    // 보스 명중 보고 횟수
 
 };
