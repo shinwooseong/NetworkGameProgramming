@@ -4,6 +4,8 @@ constexpr int MAX_PLAYERS = 2;
 constexpr int MAX_BULLET = 10;
 constexpr int MAX_REDCIRCLE = 10;
 constexpr int MAX_ITEM = 15;
+constexpr int BossMaxHp = 300;      // 보스 hp 동기화 작업
+
 
 struct PlayerState
 {

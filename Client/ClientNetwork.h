@@ -29,6 +29,7 @@ public:
     bool RequestStart();
     void SetLocalPosition(float x, float y);
     void StopPositionUpdates();
+	void ReportBossHits(int hits);  // 보스 명중 보고
     void SetLocalScore(int score);  // 점수 관련
     bool GetRemotePosition(Protocol::PlayerPosition& position);
     Protocol::BossPosition GetBossPosition();
@@ -56,5 +57,7 @@ private:
     int localScore = -1;        // 점수 0점인 경우 보내기 위해, -1 로 설정
     bool scorePending = false;
 
+
+	int pendingBossHits = 0;    // 보스 명중 보고 횟수
 
 };

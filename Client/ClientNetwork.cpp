@@ -3,6 +3,7 @@
 #include <ws2tcpip.h>
 #include <cstdio>
 #include <chrono>
+#include <algorithm>
 
 #pragma comment(lib, "Ws2_32.lib")
 
@@ -76,6 +77,20 @@ void ClientNetwork::StopPositionUpdates()
     positionEnabled = false;
 }
 
+void ClientNetwork::ReportBossHits(int hits)
+{
+    if (hits <= 0)
+        return;
+
+    {
+        std::lock_guard lock(stateMutex);
+        pendingBossHits += hits;
+    }
+
+    sendReady.notify_one();
+}
+
+
 void ClientNetwork::SetLocalScore(int score)
 {
     if (score < 0) {
@@ -123,13 +138,23 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
         Protocol::Packet packet;
         {
             std::unique_lock lock(stateMutex);
-            sendReady.wait_until(lock, stop, nextSend, [this] { return startRequested || scorePending; });
+            sendReady.wait_until(lock, stop, nextSend, [this] {
+                return startRequested || scorePending || pendingBossHits > 0;
+                });
             if (stop.stop_requested())
                 break;
             if (startRequested)
             {
                 packet = Protocol::SerializePacket(Protocol::StartRequestPacket{Protocol::StartRequestType});
                 startRequested = false;
+            }
+            else if (pendingBossHits > 0)
+            {
+                const int hits = (std::min)(pendingBossHits, MAX_BULLET);
+                packet = Protocol::SerializePacket(Protocol::BossHitReportPacket{
+                    Protocol::BossHitReportType, static_cast<std::uint8_t>(hits)
+                    });
+                pendingBossHits -= hits;
             }
             else if (scorePending)
             {
@@ -181,6 +206,7 @@ void ClientNetwork::Disconnect()
         bossPosition = {};
         localScore = -1;
         scorePending = false;
+        pendingBossHits = 0;
     }
     if (sock != INVALID_SOCKET)
     {

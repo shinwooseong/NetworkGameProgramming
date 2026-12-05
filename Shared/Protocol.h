@@ -18,6 +18,33 @@ namespace Protocol
     constexpr int PositionPacketSize = 10; // 타입 1바이트와 번호 1바이트 및 좌표 8바이트
     using PositionPacket = std::array<std::uint8_t, PositionPacketSize>;
 
+
+
+
+
+
+
+	constexpr std::uint8_t BossPositionType = 10;   // 보스 좌표 메시지 번호
+	constexpr std::uint8_t BossHitReportType = 11;  // 보스 명중 보고 메시지 번호
+
+    constexpr int BossHitReportPacketSize = 2;
+    // 보스 명중 보고 패킷 크기
+    using BossHitReportPacket = std::array<std::uint8_t, BossHitReportPacketSize>;
+
+    // Type, boss coordinates, red-shot hits, boss HP, credited hits, finishing player.
+    constexpr int BossPositionHeaderSize = 15;
+    constexpr int BossShotEntrySize = 9;
+    constexpr int BossPositionPacketSize =
+        BossPositionHeaderSize + MAX_REDCIRCLE * BossShotEntrySize;
+
+    using BossPositionPacket = std::array<std::uint8_t, BossPositionPacketSize>;
+
+
+
+
+
+
+
     struct PlayerPosition
     {
         std::uint8_t playerNumber = 0;
@@ -44,11 +71,6 @@ namespace Protocol
         return value;
     }
 
-    constexpr std::uint8_t BossPositionType = 6;
-    constexpr int BossShotEntrySize = 9;
-    constexpr int BossPositionPacketSize = 10 + MAX_REDCIRCLE * BossShotEntrySize;
-    using BossPositionPacket = std::array<std::uint8_t, BossPositionPacketSize>;
-
     struct BossShotFrame
     {
         // 0 = empty, 1 = moving, 2-4 = explosion frames
@@ -61,22 +83,32 @@ namespace Protocol
     {
         float x = 0.0f;
         float y = 0.0f;
-        int hits = 0;
+        int hits = 0;   // 빨간탄에 맞은 횟수
+        int hp = BossMaxHp;
+		int creditedHits = 0; // 서버에서 계산된 명중 횟수
+		int finishingPlayer = 0; // 보스를 마지막으로 맞춘 플레이어 번호
         std::array<BossShotFrame, MAX_REDCIRCLE> shots{};
     };
 
-    inline BossPositionPacket MakeBossPositionPacket(const GameState& state, int hits)
+    inline BossPositionPacket MakeBossPositionPacket(
+        const GameState& state, int hits, int creditedHits, int finishingPlayer)
     {
         BossPositionPacket packet{};
         packet[0] = BossPositionType;
         WriteFloat(packet.data() + 1, state.enemy.x);
         WriteFloat(packet.data() + 5, state.enemy.y);
         packet[9] = static_cast<std::uint8_t>(hits);
+        packet[10] = static_cast<std::uint8_t>(state.enemy.hp >> 8);
+        packet[11] = static_cast<std::uint8_t>(state.enemy.hp);
+        packet[12] = static_cast<std::uint8_t>(creditedHits >> 8);
+        packet[13] = static_cast<std::uint8_t>(creditedHits);
+        packet[14] = static_cast<std::uint8_t>(finishingPlayer);
+
 
         for (int i = 0; i < MAX_REDCIRCLE; ++i)
         {
             const Obstacle& shot = state.redCircles[i];
-            auto* entry = packet.data() + 10 + i * BossShotEntrySize;
+            auto* entry = packet.data() + BossPositionHeaderSize + i * BossShotEntrySize;
             if (shot.active)
                 entry[0] = 1;
             else if (shot.explosion)
@@ -95,18 +127,26 @@ namespace Protocol
         state.x = ReadFloat(packet + 1);
         state.y = ReadFloat(packet + 5);
         state.hits = packet[9];
+        state.hp = (packet[10] << 8) | packet[11];
+        state.creditedHits = (packet[12] << 8) | packet[13];
+        state.finishingPlayer = packet[14];
+
         if (!std::isfinite(state.x) || !std::isfinite(state.y) ||
-            state.hits > MAX_REDCIRCLE)
+            state.hits > MAX_REDCIRCLE || state.hp > BossMaxHp ||
+            state.creditedHits > BossMaxHp || state.finishingPlayer > MAX_PLAYERS)
+        {
             return false;
+        }
 
         for (int i = 0; i < MAX_REDCIRCLE; ++i)
         {
-            const auto* entry = packet + 10 + i * BossShotEntrySize;
+            const auto* entry = packet + BossPositionHeaderSize + i * BossShotEntrySize;
             auto& shot = state.shots[i];
             shot = {entry[0], ReadFloat(entry + 1), ReadFloat(entry + 5)};
             if (shot.status > 4 || !std::isfinite(shot.x) || !std::isfinite(shot.y))
                 return false;
         }
+
         return true;
     }
 

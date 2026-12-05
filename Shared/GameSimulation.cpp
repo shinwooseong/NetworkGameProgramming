@@ -8,12 +8,6 @@ namespace
 {
 constexpr float ObjectMoveRatio = 17.0f / 31.0f;
 
-struct BulletHitResult
-{
-    bool hit = false;
-    bool defeated = false;
-};
-
 // 플레이어 이동계산
 void MovePlayer(float& x, float& y, float size, float speed,
     const InputCommand& command,
@@ -71,12 +65,11 @@ void MoveBullets(Bullet(&bullets)[MAX_BULLET], float moveRatio)
 
 
 // 총알과 보스 충돌 처리
-BulletHitResult CheckEnemyBulletCollision(
+int CheckEnemyBulletCollision(
     Bullet(&bullets)[MAX_BULLET],
-    float enemyX, float enemyY, float enemySize,
-    int& enemyHp, int& score)
+    float enemyX, float enemyY, float enemySize)
 {
-    BulletHitResult result;
+    int hits = 0;
 
     const int enemyLeft = static_cast<int>(enemyX);
     const int enemyTop = static_cast<int>(enemyY);
@@ -100,21 +93,12 @@ BulletHitResult CheckEnemyBulletCollision(
         if (!overlaps)
             continue;
 
-        --enemyHp;
-        score += 10;
-        result.hit = true;
+        ++hits;
 
         bullet.active = false;
         bullet.explosion = true;
         bullet.exploX = bullet.x;
         bullet.exploY = bullet.y;
-
-        if (enemyHp == 0)
-        {
-            score += 100;
-            result.defeated = true;
-            return result;
-        }
     }
 
     for (Bullet& bullet : bullets)
@@ -131,7 +115,7 @@ BulletHitResult CheckEnemyBulletCollision(
         }
     }
 
-    return result;
+    return hits;
 }
 
 // 보스가 다음에 움직일 방향 무작위 지정
@@ -362,7 +346,7 @@ void ResetEnemy(Enemy& enemy, const GameBounds& bounds)
     enemy.x = static_cast<float>(bounds.right / 2) - enemy.size;
     enemy.y = static_cast<float>(bounds.top + 30);
     enemy.speed = 3.0f;
-    enemy.hp = 300;
+    enemy.hp = BossMaxHp;
     ChooseEnemyDirection(enemy);
 }
 
@@ -482,18 +466,25 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
     MoveBullets(state.bullets, ObjectMoveRatio);
     MoveMeteor(state.meteor, bounds.bottom);
 
-    const BulletHitResult hit = CheckEnemyBulletCollision(
-        state.bullets, enemy.x, enemy.y, enemy.size, enemy.hp, player.score);
-    if (hit.hit)
+    if (enemy.hp == 0)
+    {
+        step.outcome = RoundOutcome::Won;
+        return step;
+    }
+
+    step.bossHits = CheckEnemyBulletCollision(
+        state.bullets, enemy.x, enemy.y, enemy.size);
+
+    if (step.bossHits > 0)
         step.events.push_back(GameEvent::BossHit);
 
     const bool circleKilled = ApplyBossShotHits(state, step.events);
     const bool meteorKilled = CheckMeteorHit(state, step.events);
     const bool itemKilled = CheckItemPickups(state, step.events);
     player.alive = !(circleKilled || meteorKilled || itemKilled);
-    if (hit.defeated || !player.alive)
+    if (!player.alive)
     {
-        step.outcome = hit.defeated ? RoundOutcome::Won : RoundOutcome::Lost;
+        step.outcome = RoundOutcome::Lost;
         return step;
     }
 

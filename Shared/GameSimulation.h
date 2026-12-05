@@ -34,6 +34,7 @@ struct WorldStep
 {
     RoundOutcome outcome = RoundOutcome::Running;
     std::vector<GameEvent> events;
+	int bossHits = 0;       // 게임 계산에서 보스 HP 대신 명중 횟수만 동기화하도록 변경
 };
 
 void ResetGame(GameState& state, const GameBounds& bounds);

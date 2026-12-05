@@ -366,6 +366,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
     static int myPlayerNumber = 0; // 서버 배정 플레이어 번호
     static int hostPlayerNumber = 0; // 현재 방장 번호
+    static int creditedBossHits = 0;
+    static bool bossFinishBonusAwarded = false;
     static bool remoteVisible = false; // 상대 기체 좌표 수신 여부
     static bool occupied[2]{}; // 로비 슬롯 접속 여부
 	static bool bGameStart; // 게임시작을 위한 변수 => START BOX 누를시 시작
@@ -601,7 +603,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			CImage& resultImage = bGameClear ? GameClearBGImage : GameOverImage;
 
 			render.DrawResultScreen(mdc, client.right, client.bottom,
-				GameEndBGImage, resultImage, gameState.playTime, player.score);
+				GameEndBGImage, resultImage, gameState.playTime, player.score,
+                gameState.enemy.hp > 0);
 
 		}
 
@@ -914,6 +917,22 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
             const auto position = network->GetBossPosition();
             gameState.enemy.x = position.x;
             gameState.enemy.y = position.y;
+            gameState.enemy.hp = position.hp;
+
+            int scoreAdded = (position.creditedHits - creditedBossHits) * 10;
+            creditedBossHits = position.creditedHits;
+            if (position.finishingPlayer != 0 &&
+                position.finishingPlayer == myPlayerNumber && !bossFinishBonusAwarded)
+            {
+                scoreAdded += 100;
+                bossFinishBonusAwarded = true;
+            }
+
+            if (scoreAdded > 0)
+            {
+                gameState.players[0].score += scoreAdded;
+                network->SetLocalScore(gameState.players[0].score);
+            }
 
             if (!bGameOver)
                 gameState.pendingBossShotHits += position.hits;
@@ -934,6 +953,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
                     shot.explosionCnt = received.status - 2;
                 }
             }
+        }
+        if (gameState.enemy.hp == 0 && !bGameOver)
+        {
+            bGamePause = false;
+            SendMessageW(hWnd, WM_TIMER, 2, 0);
         }
         return 0;
     }
@@ -992,6 +1016,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
         bGameStart = true;
         bGamePause = false;
+        creditedBossHits = 0;
+        bossFinishBonusAwarded = false;
         remoteVisible = false;
         gameState.players[0].x += myPlayerNumber == 1 ? -70.0f : 70.0f;
         if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
@@ -1012,6 +1038,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		{
 			if (wParam == VK_RETURN)  // Enter 눌렀을 때 재시작
 			{
+                if (gameState.enemy.hp == 0)
+                    break;
+
 				// 1) 상태 플래그 리셋
 				input.Reset();
 				bGameOver = false;
@@ -1024,10 +1053,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 				SetTimer(hWnd, 2, 17, NULL);
 				SetTimer(hWnd, 3, 100, NULL);
 
-				const Protocol::BossPosition bossPosition{gameState.enemy.x, gameState.enemy.y};
+				const Enemy previousBoss = gameState.enemy;
 				ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
-				gameState.enemy.x = bossPosition.x;
-				gameState.enemy.y = bossPosition.y;
+				gameState.enemy.x = previousBoss.x;
+				gameState.enemy.y = previousBoss.y;
+				gameState.enemy.hp = previousBoss.hp;
                 if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
                     network->SetLocalScore(gameState.players[0].score);
 				back_scrollY = 0.0f;
@@ -1126,7 +1156,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		{
 			const WorldStep step = UpdateWorld(gameState, bounds);
             if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
+            {
+                network->ReportBossHits(step.bossHits);
                 network->SetLocalScore(gameState.players[0].score);
+            }
 			for (GameEvent event : step.events)
 				PlayGameEvent(event);
 

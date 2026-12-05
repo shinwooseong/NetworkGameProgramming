@@ -149,7 +149,8 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                     const std::uint8_t type = input[consumed];
                     const std::size_t length = type == Protocol::StartRequestType ? 1 :
                         type == Protocol::PlayerPositionType ? Protocol::PositionPacketSize :
-                        type == Protocol::PlayerScoreType ? Protocol::ScorePacketSize : 0;
+                        type == Protocol::PlayerScoreType ? Protocol::ScorePacketSize :
+                        type == Protocol::BossHitReportType ? Protocol::BossHitReportPacketSize : 0;
                     if (length == 0)
                     {
                         invalidPacket = true;
@@ -160,6 +161,16 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         break;
                     if (type == Protocol::StartRequestType)
                         queue.Push({CommandType::StartRequested, slot, session});
+                    else if (type == Protocol::BossHitReportType)
+                    {
+                        const int hits = input[consumed + 1];
+                        if (hits > 0 && hits <= MAX_BULLET)
+                        {
+                            GameCommand hit{CommandType::BossHitReported, slot, session};
+                            hit.bossHits = hits;
+                            queue.Push(hit);
+                        }
+                    }
                     else if (type == Protocol::PlayerScoreType)
                     {
                         Protocol::PlayerScore score;
@@ -260,6 +271,8 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
     constexpr auto bossInterval = std::chrono::milliseconds(17);
     auto nextBossUpdate = (Clock::time_point::max)();
     GameState bossWorld{};
+    std::array<int, MAX_PLAYERS> creditedBossHits{};
+    int finishingPlayer = 0;
     auto nextBossShot = (Clock::time_point::max)();
     int targetSlot = 0;
     int shotsAtTarget = 0;
@@ -270,13 +283,15 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
         for (int slot = 0; slot < MAX_PLAYERS; ++slot)
         {
             sendQueue.Push({sessions[slot], Protocol::SerializePacket(
-                Protocol::MakeBossPositionPacket(bossWorld, hits[slot]))});
+                Protocol::MakeBossPositionPacket(
+                    bossWorld, hits[slot], creditedBossHits[slot], finishingPlayer))});
         }
     };
 
     while (!stop.stop_requested())
     {
-        const bool updateBoss = gameStarted && sessions[0] && sessions[1];
+        const bool updateBoss =
+            gameStarted && sessions[0] && sessions[1] && bossWorld.enemy.hp > 0;
         if (updateBoss && Clock::now() >= nextBossUpdate)
         {
             UpdateEnemyMovement(bossWorld.enemy, NetworkGameBounds);
@@ -357,12 +372,38 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             continue;
         }
 
+        case CommandType::BossHitReported:
+        {
+            if (!gameStarted || !sessions[0] || !sessions[1] ||
+                sessions[slot] != command.session || bossWorld.enemy.hp == 0)
+                continue;
+
+            const int acceptedHits = (std::min)(command.bossHits, bossWorld.enemy.hp);
+            creditedBossHits[slot] += acceptedHits;
+            bossWorld.enemy.hp -= acceptedHits;
+
+            if (bossWorld.enemy.hp == 0)
+            {
+                finishingPlayer = playerNumber;
+                for (auto& shot : bossWorld.redCircles)
+                {
+                    shot.active = false;
+                    shot.explosion = false;
+                }
+            }
+
+            sendBossPosition({});
+            continue;
+        }
+
         case CommandType::StartRequested:
             if (gameStarted || sessions[slot] != command.session ||
                 hostPlayerNumber != playerNumber || !sessions[0] || !sessions[1])
                 continue;
             gameStarted = true;
             ResetGame(bossWorld, NetworkGameBounds);
+            creditedBossHits = {};
+            finishingPlayer = 0;
             bossWorld.players[1] = bossWorld.players[0];
             bossWorld.players[0].x -= 70.0f;
             bossWorld.players[1].x += 70.0f;

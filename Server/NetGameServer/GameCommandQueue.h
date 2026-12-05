@@ -14,6 +14,7 @@ enum class CommandType       // 큐에 넣을 명령의 종류를 정의
     Disconnected,           // 클라이언트 연결 종료
     StartRequested,         // 게임 시작 요청
     ScoreUpdated,
+    BossHitReported,
     PositionUpdated         // 플레이어 좌표 갱신
 };
 
@@ -25,6 +26,7 @@ struct GameCommand           // 큐에 들어가는 명령
     float x = 0.0f; // 수신된 가로 좌표
     float y = 0.0f; // 수신된 세로 좌표
     int score = 0;
+    int bossHits = 0;
 };
 
 class GameCommandQueue
