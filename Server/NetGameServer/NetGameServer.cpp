@@ -150,7 +150,8 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                     const std::size_t length = type == Protocol::StartRequestType ? 1 :
                         type == Protocol::PlayerPositionType ? Protocol::PositionPacketSize :
                         type == Protocol::PlayerScoreType ? Protocol::ScorePacketSize :
-                        type == Protocol::BossHitReportType ? Protocol::BossHitReportPacketSize : 0;
+                        type == Protocol::BossHitReportType ? Protocol::BossHitReportPacketSize :
+                        type == Protocol::BossHpTestRequestType ? 1 : 0;
                     if (length == 0)
                     {
                         invalidPacket = true;
@@ -161,6 +162,12 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         break;
                     if (type == Protocol::StartRequestType)
                         queue.Push({CommandType::StartRequested, slot, session});
+                    else if (type == Protocol::BossHpTestRequestType)
+                    {
+#ifdef _DEBUG
+                        queue.Push({CommandType::BossHpTestRequested, slot, session});
+#endif
+                    }
                     else if (type == Protocol::BossHitReportType)
                     {
                         const int hits = input[consumed + 1];
@@ -295,7 +302,8 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
         if (updateBoss && Clock::now() >= nextBossUpdate)
         {
             UpdateEnemyMovement(bossWorld.enemy, NetworkGameBounds);
-            const auto hits = UpdateBossShots(bossWorld, NetworkGameBounds);
+            auto hits = UpdateBossShots(bossWorld, NetworkGameBounds);
+            UpdateBossPhaseAndMeteor(bossWorld, NetworkGameBounds, hits);
 
             const auto now = Clock::now();
             if (now >= nextBossShot)
@@ -372,6 +380,18 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             continue;
         }
 
+        case CommandType::BossHpTestRequested:
+#ifdef _DEBUG
+            if (gameStarted && sessions[0] && sessions[1] &&
+                sessions[slot] == command.session &&
+                bossWorld.enemy.hp > BossPhaseTwoHp)
+            {
+                bossWorld.enemy.hp = BossPhaseTwoHp + 1;
+                sendBossPosition({});
+            }
+#endif
+            continue;
+
         case CommandType::BossHitReported:
         {
             if (!gameStarted || !sessions[0] || !sessions[1] ||
@@ -385,6 +405,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             if (bossWorld.enemy.hp == 0)
             {
                 finishingPlayer = playerNumber;
+                bossWorld.meteor = {};
                 for (auto& shot : bossWorld.redCircles)
                 {
                     shot.active = false;

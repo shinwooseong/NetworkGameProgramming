@@ -33,6 +33,7 @@ public:
     void SetLocalScore(int score);  // 점수 관련
     bool GetRemotePosition(Protocol::PlayerPosition& position);
     Protocol::BossPosition GetBossPosition();
+    void RequestBossHpTest();
     void Disconnect();
 
 private:
@@ -47,6 +48,7 @@ private:
     std::mutex stateMutex;
     std::condition_variable_any sendReady;
     bool startRequested = false;
+    bool bossHpTestRequested = false;
     bool positionEnabled = false;
     float localX = 0.0f;
     float localY = 0.0f;

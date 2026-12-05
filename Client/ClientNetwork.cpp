@@ -77,6 +77,15 @@ void ClientNetwork::StopPositionUpdates()
     positionEnabled = false;
 }
 
+void ClientNetwork::RequestBossHpTest()
+{
+    {
+        std::lock_guard lock(stateMutex);
+        bossHpTestRequested = true;
+    }
+    sendReady.notify_one();
+}
+
 void ClientNetwork::ReportBossHits(int hits)
 {
     if (hits <= 0)
@@ -139,7 +148,8 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
         {
             std::unique_lock lock(stateMutex);
             sendReady.wait_until(lock, stop, nextSend, [this] {
-                return startRequested || scorePending || pendingBossHits > 0;
+                return startRequested || scorePending ||
+                    pendingBossHits > 0 || bossHpTestRequested;
                 });
             if (stop.stop_requested())
                 break;
@@ -147,6 +157,11 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
             {
                 packet = Protocol::SerializePacket(Protocol::StartRequestPacket{Protocol::StartRequestType});
                 startRequested = false;
+            }
+            else if (bossHpTestRequested)
+            {
+                packet = {Protocol::BossHpTestRequestType};
+                bossHpTestRequested = false;
             }
             else if (pendingBossHits > 0)
             {
@@ -201,6 +216,7 @@ void ClientNetwork::Disconnect()
     {
         std::lock_guard lock(stateMutex);
         startRequested = false;
+        bossHpTestRequested = false;
         positionEnabled = false;
         hasRemotePosition = false;
         bossPosition = {};

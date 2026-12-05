@@ -15,6 +15,7 @@ enum class CommandType       // 큐에 넣을 명령의 종류를 정의
     StartRequested,         // 게임 시작 요청
     ScoreUpdated,
     BossHitReported,
+    BossHpTestRequested,
     PositionUpdated         // 플레이어 좌표 갱신
 };
 

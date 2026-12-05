@@ -5,7 +5,9 @@ constexpr int MAX_BULLET = 10;
 constexpr int MAX_REDCIRCLE = 10;
 constexpr int MAX_ITEM = 15;
 constexpr int BossMaxHp = 300;      // 보스 hp 동기화 작업
-
+constexpr int BossPhaseTwoHp = 200;
+constexpr int BossFadeHalfTicks = 51;
+constexpr int BossFadeTotalTicks = BossFadeHalfTicks * 2;
 
 struct PlayerState
 {
@@ -117,6 +119,8 @@ struct GameState
     float playTime = 0.0f;
     int pendingBossShotHits = 0;
     int meteorTicks = 0;
+    int bossPhaseTicks = 0;
+
     int itemTicks = 0;
     bool fogActive = false;
     int fogTicks = 0;

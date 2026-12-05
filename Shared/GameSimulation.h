@@ -42,3 +42,6 @@ bool UpdatePlayer(GameState& state, const GameBounds& bounds,
     const InputCommand& command);
 WorldStep UpdateWorld(GameState& state, const GameBounds& bounds);
 std::vector<GameEvent> UpdateGameClock(GameState& state, const GameBounds& bounds);
+
+void UpdateBossPhaseAndMeteor( GameState& state, const GameBounds& bounds,
+    std::array<int, MAX_PLAYERS>& hits);

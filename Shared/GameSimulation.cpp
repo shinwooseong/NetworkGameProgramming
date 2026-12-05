@@ -225,27 +225,6 @@ bool ApplyBossShotHits(GameState& state, std::vector<GameEvent>& events)
     return false;
 }
 
-bool CheckMeteorHit(GameState& state, std::vector<GameEvent>& events)
-{
-    PlayerState& player = state.players[0];
-    Meteor& meteor = state.meteor;
-    if (!meteor.meteorActive || !Overlaps(MakeHitBox(meteor.x, meteor.y, meteor.size, 20),
-        MakeHitBox(player.x, player.y, player.size)))
-        return false;
-
-    if (ApplyObstacleHit(player, events))
-        return true;
-
-    meteor.meteorActive = false;
-    meteor.lineActive = false;
-    meteor.lineY = 0;
-    meteor.explosion = true;
-    meteor.exploX = meteor.x + meteor.size / 2;
-    meteor.exploY = meteor.y;
-    meteor.explosionCnt = 0;
-    meteor.y = 0;
-    return false;
-}
 
 bool ApplyItem(GameState& state, ItemType type, std::vector<GameEvent>& events)
 {
@@ -464,7 +443,6 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
     PlayerState& player = state.players[0];
     Enemy& enemy = state.enemy;
     MoveBullets(state.bullets, ObjectMoveRatio);
-    MoveMeteor(state.meteor, bounds.bottom);
 
     if (enemy.hp == 0)
     {
@@ -479,9 +457,8 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
         step.events.push_back(GameEvent::BossHit);
 
     const bool circleKilled = ApplyBossShotHits(state, step.events);
-    const bool meteorKilled = CheckMeteorHit(state, step.events);
     const bool itemKilled = CheckItemPickups(state, step.events);
-    player.alive = !(circleKilled || meteorKilled || itemKilled);
+    player.alive = !(circleKilled ||  itemKilled);
     if (!player.alive)
     {
         step.outcome = RoundOutcome::Lost;
@@ -510,24 +487,9 @@ std::vector<GameEvent> UpdateGameClock(GameState& state, const GameBounds& bound
 {
     std::vector<GameEvent> events;
     PlayerState& player = state.players[0];
-    Meteor& meteor = state.meteor;
     state.playTime += 0.1;
 
-    if (state.enemy.hp <= 200 && !meteor.lineActive && ++state.meteorTicks >= 10)
-    {
-        meteor.lineActive = true;
-        meteor.x = static_cast<float>(10 + std::rand() % std::max(1, bounds.right - 100));
-        state.meteorTicks = 0;
-    }
-    if (meteor.lineActive)
-    {
-        meteor.lineY += 30;
-        if (meteor.lineY >= bounds.bottom)
-        {
-            meteor.meteorActive = true;
-            events.push_back(GameEvent::MeteorStarted);
-        }
-    }
+   
 
     for (int i = 0; i < MAX_ITEM; ++i)
     {
@@ -572,7 +534,6 @@ std::vector<GameEvent> UpdateGameClock(GameState& state, const GameBounds& bound
         }
     }
 
-    AdvanceExplosion(meteor);
 
     if (player.blinking && ++player.blinkTicks == 30)
     {
@@ -594,4 +555,82 @@ std::vector<GameEvent> UpdateGameClock(GameState& state, const GameBounds& bound
         }
     }
     return events;
+}
+
+void UpdateBossPhaseAndMeteor(GameState& state, const GameBounds& bounds, std::array<int, MAX_PLAYERS>& hits)
+{
+    if (state.enemy.hp > BossPhaseTwoHp)
+        return;
+
+    if (state.bossPhaseTicks < BossFadeTotalTicks)
+        ++state.bossPhaseTicks;
+
+    constexpr int meteorWaitTicks = 59; // 59 × 17ms ≈ 1초
+    constexpr int warningStepTicks = 6; // 6 × 17ms ≈ 100ms
+    constexpr int explosionFrameTicks = 6;
+    constexpr int explosionFrames = 3;
+
+    Meteor& meteor = state.meteor;
+
+    if (meteor.explosion &&
+        ++meteor.explosionCnt >= explosionFrameTicks * explosionFrames)
+    {
+        meteor.explosion = false;
+        meteor.explosionCnt = 0;
+    }
+
+    if (!meteor.lineActive)
+    {
+        if (++state.meteorTicks < meteorWaitTicks)
+            return;
+
+        state.meteorTicks = 0;
+        meteor.lineActive = true;
+        meteor.lineY = 30;
+        meteor.delayCnt = 0;
+        meteor.y = 0.0f;
+        meteor.animationCnt = 0;
+        meteor.x = static_cast<float>(
+            10 + std::rand() % std::max(1, bounds.right - 100));
+        return;
+    }
+
+    if (!meteor.meteorActive)
+    {
+        if (++meteor.delayCnt >= warningStepTicks)
+        {
+            meteor.delayCnt = 0;
+            meteor.lineY = std::min(meteor.lineY + 30, bounds.bottom);
+            if (meteor.lineY >= bounds.bottom)
+                meteor.meteorActive = true;
+        }
+        return;
+    }
+
+    MoveMeteor(meteor, bounds.bottom);
+    if (!meteor.meteorActive)
+        return;
+
+    const HitBox meteorBox = MakeHitBox(meteor.x, meteor.y, meteor.size, 20);
+    bool collided = false;
+    for (int slot = 0; slot < MAX_PLAYERS; ++slot)
+    {
+        const PlayerState& player = state.players[slot];
+        if (Overlaps(meteorBox, MakeHitBox(player.x, player.y, player.size)))
+        {
+            ++hits[slot];
+            collided = true;
+        }
+    }
+
+    if (collided)
+    {
+        meteor.meteorActive = false;
+        meteor.lineActive = false;
+        meteor.lineY = 0;
+        meteor.explosion = true;
+        meteor.explosionCnt = 0;
+    }
+
+
 }
