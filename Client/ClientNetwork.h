@@ -23,6 +23,7 @@ public:
 
 
     static constexpr UINT BossPositionChangedMessage = WM_APP + 9;
+    static constexpr UINT PlayerShotMessage = WM_APP + 10;
     ClientNetwork() = default;
     ~ClientNetwork();
 
@@ -44,6 +45,8 @@ public:
 	void ReportBossHits(int hits);  // 보스 명중 보고
     Protocol::BossPosition GetBossPosition();
     void RequestBossHpTest();
+    void SendPlayerShot(float x, float y);
+    bool PopRemoteShot(Protocol::PlayerShot& shot);
 
     void Disconnect();
 
@@ -65,6 +68,8 @@ private:
     float localY = 0.0f;
     Protocol::PlayerPosition remotePosition{};
     Protocol::BossPosition bossPosition{};
+    std::queue<Protocol::PlayerShot> outgoingShots;
+    std::queue<Protocol::PlayerShot> incomingShots;
     bool hasRemotePosition = false;
     std::queue<Protocol::ItemSpawn> itemSpawns; // 수신한 공통 아이템 생성 정보
     std::queue<std::uint32_t> pickupRequests; // 아이템 획득 요청 대기열

@@ -156,6 +156,7 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         type == Protocol::PlayerHpType ? Protocol::HpPacketSize :
                         type == Protocol::ItemPickupRequestType ? Protocol::ItemPickupRequestPacketSize :
                         type == Protocol::BossHitReportType ? Protocol::BossHitReportPacketSize :
+                        type == Protocol::PlayerShotType ? Protocol::PlayerShotPacketSize :
                         type == Protocol::BossHpTestRequestType ? 1 : 0;
                     if (length == 0)
                     {
@@ -202,6 +203,12 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
 #ifdef _DEBUG
                         queue.Push({CommandType::BossHpTestRequested, slot, session});
 #endif
+                    }
+                    else if (type == Protocol::PlayerShotType)
+                    {
+                        Protocol::PlayerShot shot;
+                        if (Protocol::ReadPlayerShot(input.data() + consumed, shot))
+                            queue.Push({CommandType::PlayerShotFired, slot, session, shot.x, shot.y});
                     }
                     else if (type == Protocol::BossHitReportType)
                     {
@@ -496,6 +503,22 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
 
             std::printf("[GameLoop] Slot %d 연결\n", command.slot + 1);
             break;                     // switch를 빠져나온 뒤 다음 명령을 기다려.
+
+        case CommandType::PlayerShotFired:
+        {
+            if (!gameStarted || sessions[slot] != command.session ||
+                bossWorld.enemy.hp <= 0 || latestHp[slot] == 0 ||
+                command.x < 0.0f || command.x > GAME_WIDTH ||
+                command.y < 0.0f || command.y > GAME_HEIGHT)
+                continue;
+
+            if (const auto& other = sessions[1 - slot])
+            {
+                const auto packet = Protocol::MakePlayerShotPacket({command.x, command.y});
+                sendQueue.Push({other, Protocol::SerializePacket(packet)});
+            }
+            continue;
+        }
 
         case CommandType::PositionUpdated:
             if (!gameStarted || sessions[slot] != command.session)

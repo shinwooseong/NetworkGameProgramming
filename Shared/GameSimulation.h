@@ -41,6 +41,7 @@ struct WorldStep
 void ResetGame(GameState& state, const GameBounds& bounds);
 bool UpdatePlayer(GameState& state, const GameBounds& bounds,
     const InputCommand& command);
+void SpawnRemoteBullet(GameState& state, float x, float y);
 WorldStep UpdateWorld(GameState& state, const GameBounds& bounds);
 WorldStep ApplySharedItemPickup(GameState& state, std::uint32_t itemId,
     ItemType type, bool isCollector);

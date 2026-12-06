@@ -48,6 +48,9 @@ namespace Protocol
 	constexpr std::uint8_t BossHitReportType = 11;  // 보스 명중 보고 메시지 번호
 
     constexpr std::uint8_t BossHpTestRequestType = 12;
+    constexpr std::uint8_t PlayerShotType = 13;
+    constexpr int PlayerShotPacketSize = 9;
+    using PlayerShotPacket = std::array<std::uint8_t, PlayerShotPacketSize>;
     constexpr int BossHitReportPacketSize = 2;
     // 보스 명중 보고 패킷 크기
     using BossHitReportPacket = std::array<std::uint8_t, BossHitReportPacketSize>;
@@ -127,6 +130,27 @@ namespace Protocol
         return value;
     }
 
+
+    struct PlayerShot
+    {
+        float x = 0.0f;
+        float y = 0.0f;
+    };
+
+    inline PlayerShotPacket MakePlayerShotPacket(const PlayerShot& shot)
+    {
+        PlayerShotPacket packet{};
+        packet[0] = PlayerShotType;
+        WriteFloat(packet.data() + 1, shot.x);
+        WriteFloat(packet.data() + 5, shot.y);
+        return packet;
+    }
+
+    inline bool ReadPlayerShot(const std::uint8_t* packet, PlayerShot& shot)
+    {
+        shot = {ReadFloat(packet + 1), ReadFloat(packet + 5)};
+        return std::isfinite(shot.x) && std::isfinite(shot.y);
+    }
 
     struct PlayerPosition
     {

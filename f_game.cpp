@@ -667,23 +667,24 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			/////////////////////////////////////////////
 
 			// 총알 및 폭발 출력
-			for (int i = 0; i < MAX_BULLET; ++i)
+			const auto drawBullets = [&](const Bullet (&shots)[MAX_BULLET])
 			{
-				if (bullet[i].active)
+				for (const Bullet& shot : shots)
 				{
-					render.DrawSprite(mdc, bulletImage,
-						bullet[i].x, bullet[i].y,
-						bullet[i].size, bullet[i].size,
-						bulletImageX, bulletImageY);
+					if (shot.active)
+					{
+						render.DrawSprite(mdc, bulletImage, shot.x, shot.y,
+							shot.size, shot.size, bulletImageX, bulletImageY);
+					}
+					if (shot.explosion)
+					{
+						render.DrawSprite(mdc, explosionImage[shot.explosionCnt],
+							shot.exploX, shot.exploY, 50, 50, explosionImageX, explosionImageY);
+					}
 				}
-
-				if (bullet[i].explosion)
-				{
-					render.DrawSprite(mdc, explosionImage[bullet[i].explosionCnt],
-						bullet[i].exploX, bullet[i].exploY,
-						50, 50, explosionImageX, explosionImageY);
-				}
-			}
+			};
+			drawBullets(bullet);
+			drawBullets(gameState.remoteBullets);
 
 			// 보스 장애물과 충돌 폭발
 			for (int i = 0; i < MAX_REDCIRCLE; ++i)
@@ -1004,6 +1005,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         return 0;
     }
 
+    case ClientNetwork::PlayerShotMessage:
+    {
+        auto* network = reinterpret_cast<ClientNetwork*>(
+            GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+        Protocol::PlayerShot shot;
+        while (network && network->PopRemoteShot(shot))
+        {
+            if (bGameStart && !bGameOver && occupied[0] && occupied[1])
+                SpawnRemoteBullet(gameState, shot.x, shot.y);
+        }
+        return 0;
+    }
+
     case ClientNetwork::PositionChangedMessage:
     {
         auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
@@ -1275,11 +1289,23 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		switch (wParam)
 		{
 		case 1:
+		{
+			auto* network = reinterpret_cast<ClientNetwork*>(
+				GetWindowLongPtrW(hWnd, GWLP_USERDATA));
 			if (UpdatePlayer(gameState, bounds, input.ConsumeCommand()))
-				mciSendString(L"play shotSound from 0", NULL, 0, NULL);
-            if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
-                network->SetLocalPosition(gameState.players[0].x, gameState.players[0].y);
+			{
+				mciSendString(L"play shotSound from 0", nullptr, 0, nullptr);
+				if (network && occupied[0] && occupied[1])
+				{
+					const int firedIndex = (gameState.nextBullet + MAX_BULLET - 1) % MAX_BULLET;
+					const Bullet& shot = gameState.bullets[firedIndex];
+					network->SendPlayerShot(shot.x, shot.y);
+				}
+			}
+			if (network)
+				network->SetLocalPosition(gameState.players[0].x, gameState.players[0].y);
 			break;
+		}
 		case 2:
 		{
 			const WorldStep step = UpdateWorld(gameState, bounds);

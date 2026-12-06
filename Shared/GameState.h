@@ -123,6 +123,8 @@ struct GameState
     Enemy enemy{};
     Bullet bullets[MAX_BULLET]{};
     int nextBullet = 0;
+    Bullet remoteBullets[MAX_BULLET]{};
+    int nextRemoteBullet = 0;
     Obstacle redCircles[MAX_REDCIRCLE]{};
     Meteor meteor{};
     Item items[MAX_ITEM]{};

@@ -192,6 +192,26 @@ Protocol::BossPosition ClientNetwork::GetBossPosition()
 
 }
 
+void ClientNetwork::SendPlayerShot(float x, float y)
+{
+    {
+        std::lock_guard lock(stateMutex);
+        outgoingShots.push({x, y});
+    }
+    sendReady.notify_one();
+}
+
+bool ClientNetwork::PopRemoteShot(Protocol::PlayerShot& shot)
+{
+    std::lock_guard lock(stateMutex);
+    if (incomingShots.empty())
+        return false;
+
+    shot = incomingShots.front();
+    incomingShots.pop();
+    return true;
+}
+
 void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
 {
     using Clock = std::chrono::steady_clock;
@@ -205,7 +225,7 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
             std::unique_lock lock(stateMutex);
             sendReady.wait_until(lock, stop, nextSend, [this] {
                 return startRequested || !hpChanges.empty() || !pickupRequests.empty() ||
-                    scorePending || pendingBossHits > 0 || bossHpTestRequested;
+                    scorePending || pendingBossHits > 0 || bossHpTestRequested || !outgoingShots.empty();
             });
             if (stop.stop_requested())
                 break;
@@ -231,6 +251,12 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
             {
                 packet = {Protocol::BossHpTestRequestType};
                 bossHpTestRequested = false;
+            }
+            else if (!outgoingShots.empty())
+            {
+                packet = Protocol::SerializePacket(
+                    Protocol::MakePlayerShotPacket(outgoingShots.front()));
+                outgoingShots.pop();
             }
             else if (pendingBossHits > 0)
             {
@@ -297,6 +323,8 @@ void ClientNetwork::Disconnect()
         hpChanges = {};
         bossPosition = {};
         pendingBossHits = 0;
+        outgoingShots = {};
+        incomingShots = {};
     }
     if (sock != INVALID_SOCKET)
     {
@@ -316,7 +344,8 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
     std::array<std::uint8_t, (std::max<int>)({
         Protocol::LobbyPacketSize, Protocol::PositionPacketSize,
         Protocol::ScorePacketSize, Protocol::ItemSpawnPacketSize,
-        Protocol::ItemPickedUpPacketSize, Protocol::HpPacketSize, Protocol::BossPositionPacketSize})> packet{}; // 최대 수신 패킷 버퍼
+        Protocol::ItemPickedUpPacketSize, Protocol::HpPacketSize, Protocol::BossPositionPacketSize,
+        Protocol::PlayerShotPacketSize})> packet{}; // 최대 수신 패킷 버퍼
     int filled = 0;
     int expected = 1; // 첫 바이트의 타입 선행 수신
     while (!stop.stop_requested())
@@ -343,6 +372,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             case Protocol::ItemPickedUpType: expected = Protocol::ItemPickedUpPacketSize; break;
             case Protocol::PlayerHpType: expected = Protocol::HpPacketSize; break;
             case Protocol::BossPositionType: expected = Protocol::BossPositionPacketSize; break;
+            case Protocol::PlayerShotType: expected = Protocol::PlayerShotPacketSize; break;
             default:
                 shutdown(connectedSocket, SD_BOTH);
                 PostMessageW(window_, ConnectionLostMessage, 0, 0);
@@ -442,6 +472,18 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
                 bossPosition = position;
             }
             PostMessageW(window_, BossPositionChangedMessage, 0, 0);
+        }
+        else if (packet[0] == Protocol::PlayerShotType)
+        {
+            Protocol::PlayerShot shot;
+            if (!Protocol::ReadPlayerShot(packet.data(), shot))
+                break;
+
+            {
+                std::lock_guard lock(stateMutex);
+                incomingShots.push(shot);
+            }
+            PostMessageW(window_, PlayerShotMessage, 0, 0);
         }
         filled = 0;
         expected = 1;

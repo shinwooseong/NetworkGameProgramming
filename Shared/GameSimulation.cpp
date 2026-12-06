@@ -29,24 +29,16 @@ void MovePlayer(float& x, float& y, float size, float speed,
 
 
 // 출발 위치와 발사 상태 정함
-bool UpdatePlayerFire(Bullet(&bullets)[MAX_BULLET], int& bulletCnt,
-    float playerX, float playerY, int playerSize, bool firePressed)
+void SpawnBullet(Bullet (&bullets)[MAX_BULLET], int& nextBullet, float x, float y)
 {
-    for (Bullet& bullet : bullets)
-    {
-        if (!bullet.active)
-        {
-            bullet.x = playerX + playerSize / 2 - 15;
-            bullet.y = playerY;
-        }
-    }
-
-    if (!firePressed)
-        return false;
-
-    bullets[bulletCnt].active = true;
-    bulletCnt = (bulletCnt + 1) % MAX_BULLET;
-    return true;
+    Bullet& bullet = bullets[nextBullet];
+    bullet = {};
+    bullet.x = x;
+    bullet.y = y;
+    bullet.size = 30;
+    bullet.speed = 1.0f;
+    bullet.active = true;
+    nextBullet = (nextBullet + 1) % MAX_BULLET;
 }
 
 // 발사된 뒤의 위치 계산
@@ -484,8 +476,17 @@ bool UpdatePlayer(GameState& state, const GameBounds& bounds, const InputCommand
     PlayerState& player = state.players[0];
     MovePlayer(player.x, player.y, player.size, player.speed,
         command, bounds.left, bounds.right, 150, bounds.bottom);
-    return UpdatePlayerFire(state.bullets, state.nextBullet,
-        player.x, player.y, player.size, command.firePressed);
+    if (!command.firePressed)
+        return false;
+
+    SpawnBullet(state.bullets, state.nextBullet,
+        player.x + player.size / 2 - 15, player.y);
+    return true;
+}
+
+void SpawnRemoteBullet(GameState& state, float x, float y)
+{
+    SpawnBullet(state.remoteBullets, state.nextRemoteBullet, x, y);
 }
 
 WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
@@ -494,6 +495,7 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
     PlayerState& player = state.players[0];
     Enemy& enemy = state.enemy;
     MoveBullets(state.bullets, ObjectMoveRatio);
+    MoveBullets(state.remoteBullets, ObjectMoveRatio);
 
     if (enemy.hp == 0)
     {
@@ -503,6 +505,8 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
 
     step.bossHits = CheckEnemyBulletCollision(
         state.bullets, enemy.x, enemy.y, enemy.size);
+    // Remote shots only update their visual impact.
+    CheckEnemyBulletCollision(state.remoteBullets, enemy.x, enemy.y, enemy.size);
 
     if (step.bossHits > 0)
         step.events.push_back(GameEvent::BossHit);
