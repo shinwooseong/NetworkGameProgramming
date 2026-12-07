@@ -157,6 +157,7 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         type == Protocol::ItemPickupRequestType ? Protocol::ItemPickupRequestPacketSize :
                         type == Protocol::BossHitReportType ? Protocol::BossHitReportPacketSize :
                         type == Protocol::PlayerShotType ? Protocol::PlayerShotPacketSize :
+                        type == Protocol::StartConsentReplyType ? Protocol::StartConsentPacketSize :
                         type == Protocol::BossHpTestRequestType ? 1 : 0;
                     if (length == 0)
                     {
@@ -168,6 +169,15 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         break;
                     if (type == Protocol::StartRequestType)
                         queue.Push({CommandType::StartRequested, slot, session});
+                    else if (type == Protocol::StartConsentReplyType)
+                    {
+                        const auto* packet = input.data() + consumed;
+                        GameCommand answer{CommandType::StartConsentAnswered, slot, session};
+                        answer.startRequestId = Protocol::ReadStartConsentId(packet);
+                        answer.startAccepted = packet[5] == 1;
+                        if (answer.startRequestId != 0 && packet[5] <= 1)
+                            queue.Push(answer);
+                    }
                     else if (type == Protocol::ItemPickupRequestType)
                     {
                         Protocol::ItemPickupRequestPacket packet{};
@@ -390,6 +400,9 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
 {
     std::array<std::shared_ptr<ClientSession>, 2> sessions{};   // 대기방 슬롯 두 자리
     bool gameStarted = false; // 중복 시작 요청 차단
+    std::uint32_t nextStartRequestId = 0;
+    std::uint32_t pendingStartRequestId = 0;
+    int pendingGuestSlot = -1;
     int hostPlayerNumber = 0;                                   // 방장 미지정
     using Clock = std::chrono::steady_clock;
     constexpr auto bossInterval = std::chrono::milliseconds(17);
@@ -626,9 +639,37 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
         }
 
         case CommandType::StartRequested:
-            if (gameStarted || sessions[slot] != command.session ||
+        {
+            if (gameStarted || pendingStartRequestId != 0 ||
+                sessions[slot] != command.session ||
                 hostPlayerNumber != playerNumber || !sessions[0] || !sessions[1])
                 continue;
+
+            if (++nextStartRequestId == 0)
+                ++nextStartRequestId;
+
+            pendingStartRequestId = nextStartRequestId;
+            pendingGuestSlot = 1 - slot;
+            const auto packet = Protocol::MakeStartConsentPacket(
+                Protocol::StartConsentPromptType, pendingStartRequestId);
+            sendQueue.Push({
+                sessions[pendingGuestSlot], Protocol::SerializePacket(packet)
+            });
+            continue;
+        }
+
+        case CommandType::StartConsentAnswered:
+            if (gameStarted || pendingStartRequestId == 0 ||
+                command.startRequestId != pendingStartRequestId ||
+                slot != pendingGuestSlot || sessions[slot] != command.session ||
+                !sessions[0] || !sessions[1] || hostPlayerNumber != 2 - slot)
+                continue;
+
+            pendingStartRequestId = 0;
+            pendingGuestSlot = -1;
+            if (!command.startAccepted)
+                continue;
+
             gameStarted = true;
             itemTick = 0;
             nextItemId = 1;
@@ -660,6 +701,9 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
         case CommandType::Disconnected:
             if (sessions[slot] != command.session)
                 continue; // 현재 슬롯과 일치하지 않는 이탈 명령 제외
+
+            pendingStartRequestId = 0;
+            pendingGuestSlot = -1;
 
             positions[slot] = {};
             hasPosition[slot] = false;

@@ -19,6 +19,38 @@ namespace Protocol
     constexpr std::uint8_t ItemPickedUpType =    8; // 서버의 아이템 획득 확정 번호
     constexpr std::uint8_t PlayerHpType =        9; // 플레이어 현재 체력 메시지 번호
 
+
+    constexpr std::uint8_t StartConsentPromptType = 14;
+    constexpr std::uint8_t StartConsentReplyType = 15;
+    constexpr int StartConsentPacketSize = 6;
+
+    using StartConsentPacket = std::array<std::uint8_t, StartConsentPacketSize>;
+
+    inline StartConsentPacket MakeStartConsentPacket(
+        std::uint8_t type, std::uint32_t requestId, bool accepted = false)
+    {
+        StartConsentPacket packet{};
+        packet[0] = type;
+
+        for (int i = 0; i < 4; ++i)
+            packet[1 + i] = static_cast<std::uint8_t>(requestId >> (24 - i * 8));
+
+        packet[5] = accepted ? 1 : 0;
+        return packet;
+    }
+
+    inline std::uint32_t ReadStartConsentId(const std::uint8_t* packet)
+    {
+        std::uint32_t requestId = 0;
+
+        for (int i = 0; i < 4; ++i)
+            requestId = (requestId << 8) | packet[1 + i];
+
+        return requestId;
+    }
+
+
+
     enum LobbyField : int
     {
         LobbyType = 0,        // 메시지 종류

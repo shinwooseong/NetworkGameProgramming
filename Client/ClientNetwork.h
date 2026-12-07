@@ -24,6 +24,7 @@ public:
 
     static constexpr UINT BossPositionChangedMessage = WM_APP + 9;
     static constexpr UINT PlayerShotMessage = WM_APP + 10;
+    static constexpr UINT StartConsentMessage = WM_APP + 11;
     ClientNetwork() = default;
     ~ClientNetwork();
 
@@ -32,6 +33,7 @@ public:
 
     bool Connect(const char* ipv4, unsigned short port, HWND window = nullptr);
     bool RequestStart();
+    void ReplyStartConsent(std::uint32_t requestId, bool accepted);
     void SetLocalPosition(float x, float y);
     void StopPositionUpdates();
 
@@ -62,6 +64,7 @@ private:
     std::mutex stateMutex;
     std::condition_variable_any sendReady;
     bool startRequested = false;
+    std::queue<Protocol::StartConsentPacket> startConsentReplies;
     bool bossHpTestRequested = false;
     bool positionEnabled = false;
     float localX = 0.0f;
