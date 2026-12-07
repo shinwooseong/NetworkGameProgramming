@@ -3,6 +3,35 @@
 #include "../Shared/GameState.h"
 #include <algorithm>
 
+namespace
+{
+    void DrawPausePanel(HDC dc, const RECT& rect)
+    {
+        const int width = rect.right - rect.left;
+        const int height = rect.bottom - rect.top;
+        CImage panel;
+        if (FAILED(panel.Create(width, height, 24)))
+            return;
+        HDC panelDC = panel.GetDC();
+        RECT area{0, 0, width, height};
+        FillRect(panelDC, &area, static_cast<HBRUSH>(GetStockObject(WHITE_BRUSH)));
+        HPEN pen = CreatePen(PS_SOLID, 2, RGB(0, 0, 0));
+        if (pen)
+        {
+            HGDIOBJ oldPen = SelectObject(panelDC, pen);
+            HGDIOBJ oldBrush = SelectObject(panelDC, GetStockObject(NULL_BRUSH));
+            Rectangle(panelDC, 1, 1, width - 1, height - 1);
+            SelectObject(panelDC, oldBrush);
+            SelectObject(panelDC, oldPen);
+            DeleteObject(pen);
+        }
+        const BLENDFUNCTION blend{AC_SRC_OVER, 0, 128, 0};
+        AlphaBlend(dc, rect.left, rect.top, width, height,
+            panelDC, 0, 0, width, height, blend);
+        panel.ReleaseDC();
+    }
+}
+
 void Render::DrawBackground(
     HDC dc,
     CImage& image,
@@ -217,24 +246,35 @@ void Render::DrawStatusIcon(HDC dc, CImage& image,
 
 void Render::DrawPause(HDC dc, int width, int height)
 {
+    LOGFONTW font{};
+    HFONT boldFont = nullptr;
+    HGDIOBJ oldFont = nullptr;
+    if (GetObjectW(GetCurrentObject(dc, OBJ_FONT), sizeof(font), &font) != 0)
+    {
+        font.lfWeight = FW_BOLD;
+        boldFont = CreateFontIndirectW(&font);
+        if (boldFont)
+            oldFont = SelectObject(dc, boldFont);
+    }
+
     const int centerX = width / 2;
     const int centerY = height / 2;
     RECT box = { centerX - 100, centerY - 50,
                  centerX + 100, centerY + 50 };
 
-    HPEN pen = CreatePen(PS_SOLID, 2, RGB(0, 0, 0));
-    if (pen != nullptr)
-    {
-        HGDIOBJ oldPen = SelectObject(dc, pen);
-        Rectangle(dc, box.left, box.top, box.right, box.bottom);
-        SelectObject(dc, oldPen);
-        DeleteObject(pen);
-    }
+    DrawPausePanel(dc, box);
 
+    const COLORREF oldColor = SetTextColor(dc, RGB(0, 0, 0));
     const int oldMode = SetBkMode(dc, TRANSPARENT);
     DrawTextW(dc, L"GamePause", -1, &box,
         DT_VCENTER | DT_SINGLELINE | DT_CENTER);
     SetBkMode(dc, oldMode);
+    SetTextColor(dc, oldColor);
+    if (boldFont)
+    {
+        SelectObject(dc, oldFont);
+        DeleteObject(boldFont);
+    }
 }
 
 
@@ -242,7 +282,7 @@ void Render::DrawPause(HDC dc, int width, int height)
 void Render::DrawStartScreen(HDC dc, int width, int height,
     CImage& background, CImage& title, CImage& startButton,
         CImage& emptySlot, CImage& readySlot, const bool (&occupied)[2],
-    int myPlayerNumber, int hostPlayerNumber, bool lobbyReady)
+    int myPlayerNumber, int hostPlayerNumber, bool lobbyReady, bool roomFull)
 {
     const int centerX = width / 2;
     const int centerY = height / 2;
@@ -259,20 +299,34 @@ void Render::DrawStartScreen(HDC dc, int width, int height,
             title.GetWidth(), title.GetHeight());
     }
 
-    if (!startButton.IsNull())
+    if (!roomFull && !startButton.IsNull())
     {
         DrawSprite(dc, startButton, centerX - 150, centerY - 80, 300, 200,
             startButton.GetWidth(), startButton.GetHeight());
     }
 
-    const wchar_t* message = myPlayerNumber == 0 ? L"Connecting to server..." :
+    const wchar_t* message = roomFull ? L"Room is full" : myPlayerNumber == 0 ? L"Connecting to server..." :
         (!occupied[0] || !occupied[1] || !lobbyReady) ? L"Waiting for another player" :
         myPlayerNumber == hostPlayerNumber ? L"Click START to begin" : L"Waiting for host to start";
     const int oldMode = SetBkMode(dc, TRANSPARENT);
     const COLORREF oldColor = SetTextColor(dc, RGB(255, 255, 255));
 
     RECT hint{20, centerY - 110, width - 20, centerY - 86};
-    DrawTextW(dc, message, -1, &hint, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+    if (roomFull)
+    {
+        SetTextColor(dc, RGB(0, 0, 0));
+        for (int y = -2; y <= 2; ++y)
+            for (int x = -2; x <= 2; ++x)
+            {
+                RECT outline = hint;
+                OffsetRect(&outline, x, y);
+                DrawTextW(dc, message, -1, &outline,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+        SetTextColor(dc, RGB(255, 255, 255));
+    }
+    DrawTextW(dc, message, -1, &hint,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     const wchar_t* slotLabels[] = {L"PLAYER 1", L"PLAYER 2"};
     const int slotCenters[] = {centerX - 70, centerX + 70};
@@ -328,6 +382,17 @@ void Render::DrawResultScreen(HDC dc, int width, int height,
             resultImage.GetWidth(), resultImage.GetHeight());
     }
 
+    LOGFONTW font{};
+    HFONT boldFont = nullptr;
+    HGDIOBJ oldFont = nullptr;
+    if (GetObjectW(GetCurrentObject(dc, OBJ_FONT), sizeof(font), &font) != 0)
+    {
+        font.lfWeight = FW_BOLD;
+        boldFont = CreateFontIndirectW(&font);
+        if (boldFont)
+            oldFont = SelectObject(dc, boldFont);
+    }
+
     const int oldMode = SetBkMode(dc, TRANSPARENT);
 
     const wchar_t* message = returnPending ? L"메인화면으로 이동 중..." : L"r을 눌러 메인화면으로 가기";
@@ -346,17 +411,38 @@ void Render::DrawResultScreen(HDC dc, int width, int height,
     TextOutW(dc, centerX - 60, centerY + 198, scoreText, lstrlenW(scoreText));
 
     SetBkMode(dc, oldMode);
+    if (boldFont)
+    {
+        SelectObject(dc, oldFont);
+        DeleteObject(boldFont);
+    }
 }
 
 void Render::DrawPauseRequest(HDC dc, int width, int height, const wchar_t* text)
 {
     RECT panel{width / 2 - 110, height - 78, width / 2 + 110, height - 16};
-    FillRect(dc, &panel, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-    const auto oldColor = SetTextColor(dc, RGB(255, 255, 255));
+    DrawPausePanel(dc, panel);
+    LOGFONTW font{};
+    HFONT boldFont = nullptr;
+    HGDIOBJ oldFont = nullptr;
+    if (GetObjectW(GetCurrentObject(dc, OBJ_FONT), sizeof(font), &font) != 0)
+    {
+        font.lfWeight = FW_BOLD;
+        boldFont = CreateFontIndirectW(&font);
+        if (boldFont)
+            oldFont = SelectObject(dc, boldFont);
+    }
+
+    const auto oldColor = SetTextColor(dc, RGB(0, 0, 0));
     const auto oldMode = SetBkMode(dc, TRANSPARENT);
     DrawTextW(dc, text, -1, &panel, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
     SetBkMode(dc, oldMode);
     SetTextColor(dc, oldColor);
+    if (boldFont)
+    {
+        SelectObject(dc, oldFont);
+        DeleteObject(boldFont);
+    }
 }
 
 void Render::DrawSpectator(HDC dc, int width, int height, int remainingSeconds)
@@ -365,8 +451,7 @@ void Render::DrawSpectator(HDC dc, int width, int height, int remainingSeconds)
     constexpr int margin = 12;
     RECT panel{width - margin - panelSize, height - margin - panelSize,
         width - margin, height - margin};
-    FillRect(dc, &panel, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
-    const COLORREF oldColor = SetTextColor(dc, RGB(255, 255, 255));
+    const COLORREF oldColor = SetTextColor(dc, RGB(0, 0, 0));
     const int oldMode = SetBkMode(dc, TRANSPARENT);
     wchar_t text[80]{};
     swprintf_s(text, _countof(text), L"관전 중\n부활까지 %d초",
@@ -387,11 +472,8 @@ void Render::DrawScores(HDC dc, int player1Score, int player2Score,
     // 팀 총점 = 플레이어1 점수 + 플레이어2 점수
     const long long teamScore = static_cast<long long>(player1Score) + player2Score;
 
-    RECT panel = { 10, 10, 360, 90 };
-    FillRect(dc, &panel, (HBRUSH)GetStockObject(BLACK_BRUSH));
-
     const int oldMode = SetBkMode(dc, TRANSPARENT);
-    const COLORREF oldColor = SetTextColor(dc, RGB(255, 255, 255));
+    const COLORREF oldColor = SetTextColor(dc, RGB(0, 0, 0));
 
     wchar_t text[64];
 

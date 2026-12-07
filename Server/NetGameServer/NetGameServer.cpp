@@ -330,6 +330,8 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
             const int slot = !clients[0] ? 0 : 1; // 소켓이 비어있으면 0, 차 있으면 1
             if (clients[slot])
             {
+                const char message = static_cast<char>(Protocol::RoomFullType);
+                send(client, &message, 1, 0);
                 closesocket(client); // 두 자리가 모두 차 있음
                 continue;
             }

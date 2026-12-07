@@ -29,6 +29,7 @@ public:
     static constexpr UINT RespawnChangedMessage = WM_APP + 12; // 부활 시간과 복귀 상태 알림
     static constexpr UINT PauseChangedMessage = WM_APP + 13; // 상호 동의 일시정지 상태 알림
     static constexpr UINT LobbyReturnMessage = WM_APP + 14; // 메인화면 복귀 승인과 대기 상태
+    static constexpr UINT RoomFullMessage = WM_APP + 15; // 정원 초과 안내
     ClientNetwork() = default;
     ~ClientNetwork();
 

@@ -506,6 +506,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             {
             case Protocol::LobbyStateType: expected = Protocol::LobbyPacketSize; break;
             case Protocol::GameStartedType: expected = 1; break;
+            case Protocol::RoomFullType: expected = 1; break;
             case Protocol::PlayerPositionType: expected = Protocol::PositionPacketSize; break;
             case Protocol::PlayerScoreType: expected = Protocol::ScorePacketSize; break;
             case Protocol::ItemSpawnType: expected = Protocol::ItemSpawnPacketSize; break;
@@ -524,6 +525,12 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             }
             if (filled < expected)
                 continue;
+        }
+        if (packet[0] == Protocol::RoomFullType)
+        {
+            shutdown(connectedSocket, SD_BOTH);
+            PostMessageW(window_, RoomFullMessage, 0, 0);
+            return;
         }
         if (packet[Protocol::LobbyType] == Protocol::LobbyStateType)
         {

@@ -340,6 +340,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
 	static GameState gameState{};
     static bool lobbyReady = true;
+    static bool roomFull = false;
     static bool returnPending = false;
     static Protocol::PauseStatus pauseStatus{};
     static std::chrono::steady_clock::time_point pausedAt{};
@@ -667,7 +668,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			render.DrawStartScreen(mdc, client.right, client.bottom,
 
 				GameStartBGImage, TextImage, GameStartImage, EmptyPlayerSlotImage,
-                ReadyPlayerSlotImage, occupied, myPlayerNumber, hostPlayerNumber, lobbyReady);
+                ReadyPlayerSlotImage, occupied, myPlayerNumber, hostPlayerNumber, lobbyReady, roomFull);
 
 		}
 		else if (bGameStart && bGameOver == false) // 게임 시작 후 화면
@@ -946,7 +947,18 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         break;
     }
 
+    case ClientNetwork::RoomFullMessage:
+        if (!bGameStart && !bGameOver)
+        {
+            roomFull = true;
+            SetTimer(hWnd, 4, 1000, nullptr);
+            InvalidateRect(hWnd, nullptr, FALSE);
+        }
+        break;
+
     case ClientNetwork::LobbyChangedMessage:
+        roomFull = false;
+        KillTimer(hWnd, 4);
         myPlayerNumber = static_cast<int>(wParam);
         hostPlayerNumber = static_cast<int>(lParam & 0xff);
         occupied[0] = ((lParam >> 8) & 0xff) != 0;
@@ -1405,6 +1417,18 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		break;
 	case WM_TIMER:
 	{
+        if (wParam == 4)
+        {
+            if (roomFull && !bGameStart && !bGameOver)
+            {
+                auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+                if (network)
+                    network->Connect("127.0.0.1", 9000, hWnd);
+            }
+            else
+                KillTimer(hWnd, 4);
+            break;
+        }
 		if (!bGameStart || bGamePause || bGameOver || bGameClear)
 		{
 			input.Reset();
@@ -1473,6 +1497,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		return 0;
 
 	case WM_DESTROY:
+        KillTimer(hWnd, 4);
 		if (mdc != nullptr)
 		{
 			if (oldBitmap != nullptr)

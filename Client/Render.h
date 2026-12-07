@@ -53,7 +53,7 @@ public:
         CImage& background, CImage& title, CImage& startButton,
 
         CImage& emptySlot, CImage& readySlot, const bool (&occupied)[2],
-    int myPlayerNumber, int hostPlayerNumber, bool lobbyReady = true);
+    int myPlayerNumber, int hostPlayerNumber, bool lobbyReady = true, bool roomFull = false);
 
 
     // 결과화면
