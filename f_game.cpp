@@ -1304,6 +1304,25 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         break;
     }
 
+    case ClientNetwork::StartConsentMessage:
+    {
+        if (bGameStart || bGameOver || !occupied[0] || !occupied[1] ||
+            myPlayerNumber == 0 || myPlayerNumber == hostPlayerNumber)
+            return 0;
+
+        const auto requestId = static_cast<std::uint32_t>(wParam);
+        const int answer = MessageBoxW(
+            hWnd, L"게임을 시작할까요?", L"게임 시작 확인",
+            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2);
+
+        if (auto* network = reinterpret_cast<ClientNetwork*>(
+            GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
+        {
+            network->ReplyStartConsent(requestId, answer == IDYES);
+        }
+        return 0;
+    }
+
     case ClientNetwork::GameStartedMessage:
         if (bGameStart || bGameOver)
             break;

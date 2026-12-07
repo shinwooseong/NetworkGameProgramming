@@ -30,6 +30,7 @@ public:
     static constexpr UINT PauseChangedMessage = WM_APP + 13; // 상호 동의 일시정지 상태 알림
     static constexpr UINT LobbyReturnMessage = WM_APP + 14; // 메인화면 복귀 승인과 대기 상태
     static constexpr UINT RoomFullMessage = WM_APP + 15; // 정원 초과 안내
+    static constexpr UINT StartConsentMessage = WM_APP + 16;
     ClientNetwork() = default;
     ~ClientNetwork();
 
@@ -42,6 +43,7 @@ public:
     void ResetRoundState();
     bool RequestPauseVote();
     bool PopPauseState(Protocol::PauseStatus& status, std::chrono::steady_clock::time_point& receivedAt);
+    void ReplyStartConsent(std::uint32_t requestId, bool accepted);
     void SetLocalPosition(float x, float y);
     void StopPositionUpdates();
 
@@ -77,6 +79,7 @@ private:
     bool startRequested = false;
     bool returnLobbyRequested = false;
     bool returningToLobby = false;
+    std::queue<Protocol::StartConsentPacket> startConsentReplies;
     bool bossHpTestRequested = false;
     bool bossDefeatTestRequested = false;
     bool positionEnabled = false;

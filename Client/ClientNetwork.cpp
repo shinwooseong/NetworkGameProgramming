@@ -84,6 +84,7 @@ bool ClientNetwork::RequestReturnToLobby()
         pickupRequests = {};
         outgoingShots = {};
         pauseVotes = {};
+        startConsentReplies = {};
         pendingBossHits = 0;
         bossHpTestRequested = false;
         bossDefeatTestRequested = false;
@@ -117,6 +118,16 @@ bool ClientNetwork::PopPauseState(Protocol::PauseStatus& status,
     receivedAt = pauseUpdates.front().receivedAt;
     pauseUpdates.pop();
     return true;
+}
+
+void ClientNetwork::ReplyStartConsent(std::uint32_t requestId, bool accepted)
+{
+    {
+        std::lock_guard lock(stateMutex);
+        startConsentReplies.push(Protocol::MakeStartConsentPacket(
+            Protocol::StartConsentReplyType, requestId, accepted));
+    }
+    sendReady.notify_one();
 }
 
 void ClientNetwork::SetLocalPosition(float x, float y)
@@ -321,7 +332,7 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
             sendReady.wait_until(lock, stop, nextSend, [this] {
                 return returnLobbyRequested || (!returningToLobby &&
                     (startRequested || !pauseVotes.empty() || !deathChanges.empty() || !hpChanges.empty() || !pickupRequests.empty() ||
-                    scorePending || pendingBossHits > 0 || bossHpTestRequested || bossDefeatTestRequested || !outgoingShots.empty()));
+                    scorePending || pendingBossHits > 0 || bossHpTestRequested || bossDefeatTestRequested || !outgoingShots.empty() || !startConsentReplies.empty()));
             });
             if (stop.stop_requested())
                 break;
@@ -352,6 +363,11 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
             {
                 packet = Protocol::SerializePacket(Protocol::MakeDeathPacket(0, deathChanges.front()));
                 deathChanges.pop();
+            }
+            else if (!startConsentReplies.empty())
+            {
+                packet = Protocol::SerializePacket(startConsentReplies.front());
+                startConsentReplies.pop();
             }
             else if (!hpChanges.empty())
             {
@@ -427,6 +443,7 @@ void ClientNetwork::ResetRoundState()
     {
         std::lock_guard lock(stateMutex);
         startRequested = false;
+        startConsentReplies = {};
         returningToLobby = false;
         returnLobbyRequested = false;
         bossHpTestRequested = false;
@@ -485,7 +502,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
         Protocol::ItemPickedUpPacketSize, Protocol::HpPacketSize, Protocol::BossPositionPacketSize,
         Protocol::PlayerShotPacketSize, Protocol::DeathPacketSize,
         Protocol::RespawnPacketSize, Protocol::PauseStatePacketSize,
-        Protocol::LobbyReturnStatePacketSize})> packet{}; // 최대 수신 패킷 버퍼
+        Protocol::LobbyReturnStatePacketSize, Protocol::StartConsentPacketSize})> packet{}; // 최대 수신 패킷 버퍼
     int filled = 0;
     int expected = 1; // 첫 바이트의 타입 선행 수신
     while (!stop.stop_requested())
@@ -507,6 +524,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             case Protocol::LobbyStateType: expected = Protocol::LobbyPacketSize; break;
             case Protocol::GameStartedType: expected = 1; break;
             case Protocol::RoomFullType: expected = 1; break;
+            case Protocol::StartConsentPromptType: expected = Protocol::StartConsentPacketSize; break;
             case Protocol::PlayerPositionType: expected = Protocol::PositionPacketSize; break;
             case Protocol::PlayerScoreType: expected = Protocol::ScorePacketSize; break;
             case Protocol::ItemSpawnType: expected = Protocol::ItemSpawnPacketSize; break;
@@ -545,6 +563,12 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             const LPARAM state = packet[Protocol::HostNumber] |
                 (packet[Protocol::Player1Occupied] << 8) | (packet[Protocol::Player2Occupied] << 16);
             PostMessageW(window_, LobbyChangedMessage, packet[Protocol::MyPlayerNumber], state);
+        }
+        else if (packet[0] == Protocol::StartConsentPromptType)
+        {
+            const auto requestId = Protocol::ReadStartConsentId(packet.data());
+            if (requestId != 0)
+                PostMessageW(window_, StartConsentMessage, requestId, 0);
         }
         else if (packet[Protocol::LobbyType] == Protocol::GameStartedType)
         {

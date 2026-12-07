@@ -16,6 +16,7 @@ enum class CommandType       // 큐에 넣을 명령의 종류를 정의
     Connected,              // 클라이언트가 접속했을 때
     Disconnected,           // 클라이언트 연결 종료
     StartRequested,         // 게임 시작 요청
+    StartConsentAnswered,   // 상대 플레이어의 시작 동의 응답
     ScoreUpdated,
     BossHitReported,
     PlayerShotFired,
@@ -42,6 +43,8 @@ struct GameCommand           // 큐에 들어가는 명령
     int bossHits = 0;
     bool isDead = false;
     Protocol::PauseVoteRequest pauseVote{};
+	std::uint32_t startRequestId = 0; // 게임 시작 요청 고유 번호
+    bool startAccepted = false;
 };
 
 class GameCommandQueue
