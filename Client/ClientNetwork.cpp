@@ -59,7 +59,34 @@ bool ClientNetwork::RequestStart()
         return false;
     {
         std::lock_guard lock(stateMutex);
+        if (returningToLobby)
+            return false;
         startRequested = true;
+    }
+    sendReady.notify_one();
+    return true;
+}
+
+bool ClientNetwork::RequestReturnToLobby()
+{
+    if (sock == INVALID_SOCKET)
+        return false;
+    {
+        std::lock_guard lock(stateMutex);
+        if (returningToLobby)
+            return false;
+        returningToLobby = true;
+        returnLobbyRequested = true;
+        positionEnabled = false;
+        startRequested = false;
+        hpChanges = {};
+        deathChanges = {};
+        pickupRequests = {};
+        outgoingShots = {};
+        pauseVotes = {};
+        pendingBossHits = 0;
+        bossHpTestRequested = false;
+        bossDefeatTestRequested = false;
     }
     sendReady.notify_one();
     return true;
@@ -137,6 +164,15 @@ bool ClientNetwork::PopRespawn(Protocol::PlayerRespawn& state)
     state = respawnUpdates.front();
     respawnUpdates.pop();
     return true;
+}
+
+void ClientNetwork::RequestBossDefeatTest()
+{
+    {
+        std::lock_guard lock(stateMutex);
+        bossDefeatTestRequested = true;
+    }
+    sendReady.notify_one();
 }
 
 void ClientNetwork::RequestBossHpTest()
@@ -283,12 +319,26 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
         {
             std::unique_lock lock(stateMutex);
             sendReady.wait_until(lock, stop, nextSend, [this] {
-                return startRequested || !pauseVotes.empty() || !deathChanges.empty() || !hpChanges.empty() || !pickupRequests.empty() ||
-                    scorePending || pendingBossHits > 0 || bossHpTestRequested || !outgoingShots.empty();
+                return returnLobbyRequested || (!returningToLobby &&
+                    (startRequested || !pauseVotes.empty() || !deathChanges.empty() || !hpChanges.empty() || !pickupRequests.empty() ||
+                    scorePending || pendingBossHits > 0 || bossHpTestRequested || bossDefeatTestRequested || !outgoingShots.empty()));
             });
             if (stop.stop_requested())
                 break;
-            if (startRequested)
+            if (returnLobbyRequested)
+            {
+                // 결과 화면의 마지막 점수를 복귀 요청보다 먼저 전송
+                if (scorePending)
+                {
+                    packet = Protocol::SerializePacket(Protocol::MakeScorePacket(0, localScore));
+                    scorePending = false;
+                }
+                packet.push_back(Protocol::ReturnLobbyRequestType);
+                returnLobbyRequested = false;
+            }
+            else if (returningToLobby)
+                nextSend = Clock::now() + interval;
+            else if (startRequested)
             {
                 packet = Protocol::SerializePacket(Protocol::StartRequestPacket{Protocol::StartRequestType});
                 startRequested = false;
@@ -315,6 +365,11 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
                 const auto request = Protocol::MakeItemPickupRequestPacket(pickupRequests.front());
                 packet.insert(packet.end(), request.begin(), request.end());
                 pickupRequests.pop();
+            }
+            else if (bossDefeatTestRequested)
+            {
+                packet = {Protocol::BossDefeatTestRequestType};
+                bossDefeatTestRequested = false;
             }
             else if (bossHpTestRequested)
             {
@@ -367,20 +422,15 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
     }
 }
 
-void ClientNetwork::Disconnect()
+void ClientNetwork::ResetRoundState()
 {
-    receiveThread.request_stop();
-    sendThread.request_stop();
-    if (sock != INVALID_SOCKET)
-        shutdown(sock, SD_BOTH); // 대기 중인 송수신의 반환 유도
-    if (sendThread.joinable())
-        sendThread.join();
-    if (receiveThread.joinable())
-        receiveThread.join();
     {
         std::lock_guard lock(stateMutex);
         startRequested = false;
+        returningToLobby = false;
+        returnLobbyRequested = false;
         bossHpTestRequested = false;
+        bossDefeatTestRequested = false;
         positionEnabled = false;
         hasRemotePosition = false;
         itemSpawns = {};
@@ -401,6 +451,19 @@ void ClientNetwork::Disconnect()
         outgoingShots = {};
         incomingShots = {};
     }
+}
+
+void ClientNetwork::Disconnect()
+{
+    receiveThread.request_stop();
+    sendThread.request_stop();
+    if (sock != INVALID_SOCKET)
+        shutdown(sock, SD_BOTH); // 대기 중인 송수신의 반환 유도
+    if (sendThread.joinable())
+        sendThread.join();
+    if (receiveThread.joinable())
+        receiveThread.join();
+    ResetRoundState();
     if (sock != INVALID_SOCKET)
     {
         closesocket(sock);
@@ -421,7 +484,8 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
         Protocol::ScorePacketSize, Protocol::ItemSpawnPacketSize,
         Protocol::ItemPickedUpPacketSize, Protocol::HpPacketSize, Protocol::BossPositionPacketSize,
         Protocol::PlayerShotPacketSize, Protocol::DeathPacketSize,
-        Protocol::RespawnPacketSize, Protocol::PauseStatePacketSize})> packet{}; // 최대 수신 패킷 버퍼
+        Protocol::RespawnPacketSize, Protocol::PauseStatePacketSize,
+        Protocol::LobbyReturnStatePacketSize})> packet{}; // 최대 수신 패킷 버퍼
     int filled = 0;
     int expected = 1; // 첫 바이트의 타입 선행 수신
     while (!stop.stop_requested())
@@ -452,6 +516,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             case Protocol::PlayerDeathType: expected = Protocol::DeathPacketSize; break;
             case Protocol::PlayerRespawnType: expected = Protocol::RespawnPacketSize; break;
             case Protocol::PauseStateType: expected = Protocol::PauseStatePacketSize; break;
+            case Protocol::LobbyReturnStateType: expected = Protocol::LobbyReturnStatePacketSize; break;
             default:
                 shutdown(connectedSocket, SD_BOTH);
                 PostMessageW(window_, ConnectionLostMessage, 0, 0);
@@ -599,6 +664,15 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
                 pauseUpdates.push({status, std::chrono::steady_clock::now()});
             }
             PostMessageW(window_, PauseChangedMessage, 0, 0);
+        }
+        else if (packet[0] == Protocol::LobbyReturnStateType)
+        {
+            Protocol::LobbyReturnStatePacket statePacket{};
+            std::copy_n(packet.begin(), statePacket.size(), statePacket.begin());
+            Protocol::LobbyReturnState state;
+            if (!Protocol::ReadLobbyReturnState(statePacket, state))
+                break;
+            PostMessageW(window_, LobbyReturnMessage, state.returnedMask, state.ready ? 1 : 0);
         }
         filled = 0;
         expected = 1;

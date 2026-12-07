@@ -241,8 +241,8 @@ void Render::DrawPause(HDC dc, int width, int height)
 
 void Render::DrawStartScreen(HDC dc, int width, int height,
     CImage& background, CImage& title, CImage& startButton,
-    CImage& emptySlot, CImage& readySlot, const bool (&occupied)[2],
-    int myPlayerNumber, int hostPlayerNumber)
+        CImage& emptySlot, CImage& readySlot, const bool (&occupied)[2],
+    int myPlayerNumber, int hostPlayerNumber, bool lobbyReady)
 {
     const int centerX = width / 2;
     const int centerY = height / 2;
@@ -266,12 +266,13 @@ void Render::DrawStartScreen(HDC dc, int width, int height,
     }
 
     const wchar_t* message = myPlayerNumber == 0 ? L"Connecting to server..." :
-        (!occupied[0] || !occupied[1]) ? L"Waiting for another player" :
+        (!occupied[0] || !occupied[1] || !lobbyReady) ? L"Waiting for another player" :
         myPlayerNumber == hostPlayerNumber ? L"Click START to begin" : L"Waiting for host to start";
     const int oldMode = SetBkMode(dc, TRANSPARENT);
     const COLORREF oldColor = SetTextColor(dc, RGB(255, 255, 255));
 
-    TextOutW(dc, centerX - 100, centerY - 100, message, lstrlenW(message));
+    RECT hint{20, centerY - 110, width - 20, centerY - 86};
+    DrawTextW(dc, message, -1, &hint, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     const wchar_t* slotLabels[] = {L"PLAYER 1", L"PLAYER 2"};
     const int slotCenters[] = {centerX - 70, centerX + 70};
@@ -285,7 +286,8 @@ void Render::DrawStartScreen(HDC dc, int width, int height,
     {
         const int slotX = slotCenters[i];
 
-        CImage& image = occupied[i] ? readySlot : emptySlot;
+        const bool inLobby = occupied[i] && (lobbyReady || myPlayerNumber == i + 1);
+        CImage& image = inLobby ? readySlot : emptySlot;
         if (!image.IsNull())
         {
             DrawSprite(dc, image, slotX - slotSize / 2, slotTop,
@@ -308,7 +310,7 @@ void Render::DrawStartScreen(HDC dc, int width, int height,
 
 
 void Render::DrawResultScreen(HDC dc, int width, int height,
-    CImage& background, CImage& resultImage, float playTime, int score, bool canRestart)
+    CImage& background, CImage& resultImage, float playTime, int score, bool returnPending)
 {
     const int centerX = width / 2;
     const int centerY = height / 2;
@@ -328,19 +330,20 @@ void Render::DrawResultScreen(HDC dc, int width, int height,
 
     const int oldMode = SetBkMode(dc, TRANSPARENT);
 
-    const wchar_t* message = canRestart
-        ? L"Press Enter to Restart / Esc to Quit"
-        : L"Press Esc to Quit";
-    TextOutW(dc, centerX - 110, centerY + 50, message, lstrlenW(message));
+    const wchar_t* message = returnPending ? L"메인화면으로 이동 중..." : L"r을 눌러 메인화면으로 가기";
+    RECT returnLine{20, centerY + 110, width - 20, centerY + 134};
+    RECT quitLine{20, centerY + 138, width - 20, centerY + 162};
+    DrawTextW(dc, message, -1, &returnLine, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
+    DrawTextW(dc, L"q를 눌러 종료", -1, &quitLine, DT_CENTER | DT_SINGLELINE | DT_NOPREFIX);
 
     wchar_t timeText[64];
     swprintf_s(timeText, _countof(timeText),
         L"Your PlayTime: %.1f sec", playTime);
-    TextOutW(dc, centerX - 70, centerY + 80, timeText, lstrlenW(timeText));
+    TextOutW(dc, centerX - 70, centerY + 170, timeText, lstrlenW(timeText));
 
     wchar_t scoreText[64];
     swprintf_s(scoreText, _countof(scoreText), L"Your Score: %d", score);
-    TextOutW(dc, centerX - 60, centerY + 110, scoreText, lstrlenW(scoreText));
+    TextOutW(dc, centerX - 60, centerY + 198, scoreText, lstrlenW(scoreText));
 
     SetBkMode(dc, oldMode);
 }

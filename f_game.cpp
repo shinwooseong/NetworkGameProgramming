@@ -339,8 +339,37 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 	static bool bGameClear; // 보스 쓰러뜨리며 게임종료
 
 	static GameState gameState{};
+    static bool lobbyReady = true;
+    static bool returnPending = false;
     static Protocol::PauseStatus pauseStatus{};
     static std::chrono::steady_clock::time_point pausedAt{};
+
+    const auto enterLobby = [&]
+    {
+        input.Reset();
+        KillTimer(hWnd, 1);
+        KillTimer(hWnd, 2);
+        KillTimer(hWnd, 3);
+        bGameStart = false;
+        bGameOver = false;
+        bGameClear = false;
+        bGamePause = false;
+        returnPending = false;
+        pauseStatus = {};
+        remoteVisible = false;
+        creditedBossHits = 0;
+        bossFinishBonusAwarded = false;
+        ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
+        gameState.sharedItemSpawns = true;
+        back_scrollY = 0.0f;
+        current_back = 0;
+        fade_alpha = 0;
+        if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
+            network->ResetRoundState();
+        mciSendString(L"stop winSound", nullptr, 0, nullptr);
+        mciSendString(L"stop loseSound", nullptr, 0, nullptr);
+        PlaySound(Assets::startscreen_bgm().c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_LOOP);
+    };
 
     auto finishRound = [&](RoundOutcome outcome)
     {
@@ -628,8 +657,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			CImage& resultImage = bGameClear ? GameClearBGImage : GameOverImage;
 
 			render.DrawResultScreen(mdc, client.right, client.bottom,
-				GameEndBGImage, resultImage, gameState.playTime, player.score,
-                gameState.enemy.hp > 0);
+				GameEndBGImage, resultImage, gameState.playTime, player.score, returnPending);
 
 		}
 
@@ -639,7 +667,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			render.DrawStartScreen(mdc, client.right, client.bottom,
 
 				GameStartBGImage, TextImage, GameStartImage, EmptyPlayerSlotImage,
-                ReadyPlayerSlotImage, occupied, myPlayerNumber, hostPlayerNumber);
+                ReadyPlayerSlotImage, occupied, myPlayerNumber, hostPlayerNumber, lobbyReady);
 
 		}
 		else if (bGameStart && bGameOver == false) // 게임 시작 후 화면
@@ -908,6 +936,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		return 0;
 	}
 
+    case ClientNetwork::LobbyReturnMessage:
+    {
+        lobbyReady = lParam != 0;
+        if (myPlayerNumber >= 1 && myPlayerNumber <= 2 &&
+            (wParam & (WPARAM{1} << (myPlayerNumber - 1))) != 0 && (bGameStart || bGameOver))
+            enterLobby();
+        InvalidateRect(hWnd, nullptr, FALSE);
+        break;
+    }
+
     case ClientNetwork::LobbyChangedMessage:
         myPlayerNumber = static_cast<int>(wParam);
         hostPlayerNumber = static_cast<int>(lParam & 0xff);
@@ -1054,6 +1092,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
     case ClientNetwork::BossPositionChangedMessage:
     {
+        if (!bGameStart || returnPending)
+            return 0;
         if (!bGameStart || !occupied[0] || !occupied[1])
             break;
 
@@ -1157,7 +1197,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
 	case WM_LBUTTONDOWN:
 	{
-		if (bGameStart || bGameOver || myPlayerNumber == 0 ||
+		if (bGameStart || bGameOver || !lobbyReady || myPlayerNumber == 0 ||
 			myPlayerNumber != hostPlayerNumber || !occupied[0] || !occupied[1])
 			break;
 
@@ -1255,6 +1295,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
     case ClientNetwork::GameStartedMessage:
         if (bGameStart || bGameOver)
             break;
+        returnPending = false;
+        lobbyReady = true;
         pauseStatus = {};
         input.Reset();
         ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
@@ -1281,47 +1323,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
 	case WM_KEYDOWN:
 	{
-		if (bGameOver) // 게임 종료일때
-		{
-			if (wParam == VK_RETURN)  // Enter 눌렀을 때 재시작
-			{
-                if (gameState.enemy.hp == 0)
-                    break;
-
-				// 1) 상태 플래그 리셋
-				input.Reset();
-				bGameOver = false;
-				bGameStart = true;
-				bGamePause = false;
-				bGameClear = false;
-
-				// 2) 타이머 재설정
-				SetTimer(hWnd, 1, 17, NULL);
-				SetTimer(hWnd, 2, 17, NULL);
-				SetTimer(hWnd, 3, 100, NULL);
-
-				const Enemy previousBoss = gameState.enemy;
-				const Meteor previousMeteor = gameState.meteor;
-				ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
-				gameState.sharedItemSpawns = true;
-				gameState.enemy.x = previousBoss.x;
-				gameState.enemy.y = previousBoss.y;
-				gameState.enemy.hp = previousBoss.hp;
-				gameState.meteor = previousMeteor;
+        if (bGameOver)
+        {
+            if (wParam == 'Q')
+                DestroyWindow(hWnd);
+            else if (wParam == 'R' && !returnPending && gameState.enemy.hp == 0 &&
+                (lParam & (1LL << 30)) == 0)
+            {
                 if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
-                {
-                    network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
-                    network->SetLocalHp(gameState.players[0].hp);
-                }
-				back_scrollY = 0.0f;
-
-			}
-			else if (wParam == VK_ESCAPE)  // Esc 눌러서 종료
-			{
-				DestroyWindow(hWnd);
-			}
-			break;
-		}
+                    returnPending = network->RequestReturnToLobby();
+                InvalidateRect(hWnd, nullptr, FALSE);
+            }
+            break;
+        }
 
 
 #ifdef _DEBUG
@@ -1342,31 +1356,18 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         }
 #endif
 
-		// 테스트용 게임 클리어 키 [
-		if (wParam == VK_OEM_4 && bGameStart)
-		{
-			input.Reset();
-
-			bGameClear = true;
-			bGameOver = true;
-			bGamePause = false;
-            if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
+#ifdef _DEBUG
+        if (wParam == VK_OEM_4)
+        {
+            if (bGameStart && !bGameOver && !bGamePause && gameState.enemy.hp > 0 &&
+                (lParam & (1LL << 30)) == 0)
             {
-                network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
-                network->SetLocalHp(gameState.players[0].hp);
-                network->StopPositionUpdates();
+                if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
+                    network->RequestBossDefeatTest();
             }
-
-			KillTimer(hWnd, 1);
-			KillTimer(hWnd, 2);
-			KillTimer(hWnd, 3);
-
-			PlaySound(NULL, 0, 0);
-			mciSendString(L"play winSound from 0", NULL, 0, NULL);
-
-			InvalidateRect(hWnd, nullptr, FALSE);
-			break;
-		}
+            break;
+        }
+#endif
 
 		if (bGameStart && !bGamePause && !bGameClear && gameState.players[0].alive)
 		{

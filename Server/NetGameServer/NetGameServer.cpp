@@ -153,6 +153,7 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                 {
                     const std::uint8_t type = input[consumed];
                     const std::size_t length = type == Protocol::StartRequestType ? 1 :
+                        type == Protocol::ReturnLobbyRequestType ? 1 :
                         type == Protocol::PlayerPositionType ? Protocol::PositionPacketSize :
                         type == Protocol::PlayerScoreType ? Protocol::ScorePacketSize :
                         type == Protocol::PlayerHpType ? Protocol::HpPacketSize :
@@ -161,7 +162,8 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         type == Protocol::ItemPickupRequestType ? Protocol::ItemPickupRequestPacketSize :
                         type == Protocol::BossHitReportType ? Protocol::BossHitReportPacketSize :
                         type == Protocol::PlayerShotType ? Protocol::PlayerShotPacketSize :
-                        type == Protocol::BossHpTestRequestType ? 1 : 0;
+                        type == Protocol::BossHpTestRequestType ? 1 :
+                        type == Protocol::BossDefeatTestRequestType ? 1 : 0;
                     if (length == 0)
                     {
                         invalidPacket = true;
@@ -187,6 +189,8 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         command.itemId = request.itemId;
                         queue.Push(command);
                     }
+                    else if (type == Protocol::ReturnLobbyRequestType)
+                        queue.Push({CommandType::ReturnLobbyRequested, slot, session});
                     else if (type == Protocol::PauseVoteRequestType)
                     {
                         Protocol::PauseVotePacket packet{};
@@ -231,6 +235,12 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         GameCommand command{CommandType::HpUpdated, slot, session};
                         command.hp = health.hp;
                         queue.Push(command);
+                    }
+                    else if (type == Protocol::BossDefeatTestRequestType)
+                    {
+#ifdef _DEBUG
+                        queue.Push({CommandType::BossDefeatTestRequested, slot, session});
+#endif
                     }
                     else if (type == Protocol::BossHpTestRequestType)
                     {
@@ -420,6 +430,15 @@ void QueuePlayerScore(const std::array<std::shared_ptr<ClientSession>, 2>& sessi
             sendQueue.Push({session, Protocol::SerializePacket(packet)});
 }
 
+void QueueLobbyReturnState(const std::array<std::shared_ptr<ClientSession>, MAX_PLAYERS>& sessions,
+    SendCommandQueue& sendQueue, std::uint8_t mask, bool ready)
+{
+    const auto packet = Protocol::MakeLobbyReturnStatePacket({mask, ready});
+    for (const auto& session : sessions)
+        if (session)
+            sendQueue.Push({session, Protocol::SerializePacket(packet)});
+}
+
 void QueuePauseState(const std::array<std::shared_ptr<ClientSession>, MAX_PLAYERS>& sessions,
     SendCommandQueue& sendQueue, const Protocol::PauseStatus& status)
 {
@@ -454,7 +473,8 @@ void QueueRespawnState(const std::array<std::shared_ptr<ClientSession>, MAX_PLAY
 void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueue& sendQueue)
 {
     std::array<std::shared_ptr<ClientSession>, 2> sessions{};   // 대기방 슬롯 두 자리
-    bool gameStarted = false; // 중복 시작 요청 차단
+    bool gameStarted = false;
+    std::uint8_t returnedMask = 0; // 중복 시작 요청 차단
     int hostPlayerNumber = 0;                                   // 방장 미지정
     using Clock = std::chrono::steady_clock;
     constexpr auto bossInterval = std::chrono::milliseconds(17);
@@ -492,6 +512,41 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
                     bossWorld, hits[slot], creditedBossHits[slot], finishingPlayer))});
         }
     };
+
+    const auto allReturned = [&]
+    {
+        for (int i = 0; i < MAX_PLAYERS; ++i)
+            if (sessions[i] && (returnedMask & (1 << i)) == 0)
+                return false;
+        return true;
+    };
+    const auto resetRound = [&]
+    {
+        pauseStatus = {};
+        deferredCommands = {};
+        itemTick = 0;
+        nextItemId = 1;
+        items = {};
+        positions = {};
+        hasPosition.fill(false);
+        positionUpdatedAt = {};
+        baseScores.fill(0);
+        itemScores.fill(0);
+        latestHp.fill(-1);
+        lives = {};
+        nextItemTick = Clock::now() + std::chrono::milliseconds(100);
+        ResetGame(bossWorld, NetworkGameBounds);
+        creditedBossHits = {};
+        finishingPlayer = 0;
+        bossWorld.players[1] = bossWorld.players[0];
+        bossWorld.players[0].x -= 70.0f;
+        bossWorld.players[1].x += 70.0f;
+        targetSlot = 0;
+        shotsAtTarget = 0;
+        nextBossUpdate = (Clock::time_point::max)();
+        nextBossShot = (Clock::time_point::max)();
+    };
+
 
     const auto resumeClocks = [&](Clock::time_point now)
     {
@@ -607,9 +662,15 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             continue; // 유효하지 않은 슬롯 또는 빈 세션 제외
         }
 
+        if ((returnedMask & (1 << slot)) != 0 && command.type != CommandType::ReturnLobbyRequested &&
+            command.type != CommandType::Disconnected && command.type != CommandType::Connected &&
+            command.type != CommandType::StartRequested)
+            continue;
+
         if (PauseControl::IsPaused(pauseStatus.state) &&
             (command.type == CommandType::PlayerShotFired || command.type == CommandType::BossHitReported ||
-             command.type == CommandType::ItemPickupRequested || command.type == CommandType::BossHpTestRequested))
+             command.type == CommandType::ItemPickupRequested || command.type == CommandType::BossHpTestRequested ||
+             command.type == CommandType::BossDefeatTestRequested))
         {
             deferredCommands.push(command);
             continue;
@@ -617,6 +678,21 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
 
         switch (command.type)           // 접속과 이탈을 구분
         {
+        case CommandType::ReturnLobbyRequested:
+        {
+            if (sessions[slot] != command.session || (gameStarted && bossWorld.enemy.hp != 0))
+                continue;
+            returnedMask |= static_cast<std::uint8_t>(1 << slot);
+            if (gameStarted && allReturned())
+            {
+                gameStarted = false;
+                resetRound();
+            }
+            QueueLobbyReturnState(sessions, sendQueue, returnedMask, !gameStarted);
+            QueueLobbyState(sessions, hostPlayerNumber, sendQueue);
+            continue;
+        }
+
         case CommandType::PauseVoted:
         {
             if (!gameStarted || !sessions[0] || !sessions[1] || sessions[slot] != command.session || bossWorld.enemy.hp <= 0)
@@ -757,6 +833,23 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             continue;
         }
 
+        case CommandType::BossDefeatTestRequested:
+#ifdef _DEBUG
+            if (gameStarted && sessions[0] && sessions[1] && sessions[slot] == command.session && bossWorld.enemy.hp > 0)
+            {
+                bossWorld.enemy.hp = 0;
+                finishingPlayer = 0;
+                bossWorld.meteor = {};
+                for (auto& shot : bossWorld.redCircles)
+                {
+                    shot.active = false;
+                    shot.explosion = false;
+                }
+                sendBossPosition({});
+            }
+#endif
+            continue;
+
         case CommandType::BossHpTestRequested:
 #ifdef _DEBUG
             if (gameStarted && sessions[0] && sessions[1] &&
@@ -799,27 +892,8 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
                 hostPlayerNumber != playerNumber || !sessions[0] || !sessions[1])
                 continue;
             gameStarted = true;
-            pauseStatus = {};
-            deferredCommands = {};
-            itemTick = 0;
-            nextItemId = 1;
-            items = {};
-            positions = {};
-            hasPosition.fill(false);
-            positionUpdatedAt = {};
-            baseScores.fill(0);
-            itemScores.fill(0);
-            latestHp.fill(-1);
-            lives = {};
-            nextItemTick = Clock::now() + std::chrono::milliseconds(100);
-            ResetGame(bossWorld, NetworkGameBounds);
-            creditedBossHits = {};
-            finishingPlayer = 0;
-            bossWorld.players[1] = bossWorld.players[0];
-            bossWorld.players[0].x -= 70.0f;
-            bossWorld.players[1].x += 70.0f;
-            targetSlot = 0;
-            shotsAtTarget = 0;
+            resetRound();
+            returnedMask = 0;
             nextBossUpdate = Clock::now() + bossInterval;
             nextBossShot = Clock::now() + std::chrono::seconds(1);
             for (const auto& session : sessions)
@@ -847,6 +921,12 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             lives[slot] = {};
             bossWorld.players[slot].alive = false;
             sessions[slot].reset();
+            returnedMask &= static_cast<std::uint8_t>(~(1 << slot));
+            if (gameStarted && bossWorld.enemy.hp == 0 && allReturned())
+            {
+                gameStarted = false;
+                resetRound();
+            }
             QueuePauseState(sessions, sendQueue, pauseStatus); // 이탈한 슬롯의 세션 참조 해제
 
             if (hostPlayerNumber == playerNumber)
@@ -863,6 +943,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
 
         if (!sessions[0] && !sessions[1])
             gameStarted = false;
+        QueueLobbyReturnState(sessions, sendQueue, returnedMask, !gameStarted);
         QueueLobbyState(sessions, hostPlayerNumber, sendQueue); // 변경된 대기방 상태의 송신 예약
     }
 }

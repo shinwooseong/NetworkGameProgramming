@@ -26,6 +26,30 @@ namespace Protocol
     constexpr std::uint8_t PlayerRespawnType =  15; // 부활 대기 시간과 복귀 상태 메시지 번호    
     constexpr std::uint8_t PauseVoteRequestType = 16;
     constexpr std::uint8_t PauseStateType = 17;
+    constexpr std::uint8_t BossDefeatTestRequestType = 18; // 디버그 보스 즉시 처치 요청
+    constexpr std::uint8_t ReturnLobbyRequestType = 19; // 결과 화면의 메인화면 복귀 요청
+    constexpr std::uint8_t LobbyReturnStateType = 20; // 복귀 인원과 새 게임 준비 상태
+    enum LobbyReturnField : int
+    {
+        ReturnStateType = 0, ReturnedMask, LobbyReady, LobbyReturnStatePacketSize
+    };
+    using LobbyReturnStatePacket = std::array<std::uint8_t, LobbyReturnStatePacketSize>;
+    struct LobbyReturnState
+    {
+        std::uint8_t returnedMask = 0;
+        bool ready = true;
+    };
+    inline LobbyReturnStatePacket MakeLobbyReturnStatePacket(const LobbyReturnState& state)
+    {
+        return {LobbyReturnStateType, state.returnedMask, static_cast<std::uint8_t>(state.ready ? 1 : 0)};
+    }
+    inline bool ReadLobbyReturnState(const LobbyReturnStatePacket& packet, LobbyReturnState& state)
+    {
+        if (packet[ReturnStateType] != LobbyReturnStateType || packet[ReturnedMask] > 3 || packet[LobbyReady] > 1)
+            return false;
+        state = {packet[ReturnedMask], packet[LobbyReady] != 0};
+        return true;
+    }
 
     enum LobbyField : int
     {

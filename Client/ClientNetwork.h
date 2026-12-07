@@ -28,6 +28,7 @@ public:
     static constexpr UINT DeathChangedMessage = WM_APP + 11; // 플레이어 사망 상태 알림
     static constexpr UINT RespawnChangedMessage = WM_APP + 12; // 부활 시간과 복귀 상태 알림
     static constexpr UINT PauseChangedMessage = WM_APP + 13; // 상호 동의 일시정지 상태 알림
+    static constexpr UINT LobbyReturnMessage = WM_APP + 14; // 메인화면 복귀 승인과 대기 상태
     ClientNetwork() = default;
     ~ClientNetwork();
 
@@ -36,6 +37,8 @@ public:
 
     bool Connect(const char* ipv4, unsigned short port, HWND window = nullptr);
     bool RequestStart();
+    bool RequestReturnToLobby();
+    void ResetRoundState();
     bool RequestPauseVote();
     bool PopPauseState(Protocol::PauseStatus& status, std::chrono::steady_clock::time_point& receivedAt);
     void SetLocalPosition(float x, float y);
@@ -53,6 +56,7 @@ public:
 	void ReportBossHits(int hits);  // 보스 명중 보고
     Protocol::BossPosition GetBossPosition();
     void RequestBossHpTest();
+    void RequestBossDefeatTest();
     void SendPlayerShot(float x, float y);
     bool PopRemoteShot(Protocol::PlayerShot& shot);
 
@@ -70,7 +74,10 @@ private:
     std::mutex stateMutex;
     std::condition_variable_any sendReady;
     bool startRequested = false;
+    bool returnLobbyRequested = false;
+    bool returningToLobby = false;
     bool bossHpTestRequested = false;
+    bool bossDefeatTestRequested = false;
     bool positionEnabled = false;
     float localX = 0.0f;
     float localY = 0.0f;

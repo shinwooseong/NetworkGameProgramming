@@ -20,11 +20,13 @@ enum class CommandType       // 큐에 넣을 명령의 종류를 정의
     BossHitReported,
     PlayerShotFired,
     BossHpTestRequested,
+    BossDefeatTestRequested,
     PositionUpdated,        // 플레이어 좌표 갱신
     ItemPickupRequested,    // 아이템 획득 요청
     HpUpdated,              // 플레이어 체력 변경
     DeathReported,          // 플레이어 사망 보고
-    PauseVoted              // 일시정지 또는 재개 동의
+    PauseVoted,             // 일시정지 또는 재개 동의
+    ReturnLobbyRequested    // 결과 화면에서 메인화면으로 복귀
 };
 
 struct GameCommand           // 큐에 들어가는 명령
