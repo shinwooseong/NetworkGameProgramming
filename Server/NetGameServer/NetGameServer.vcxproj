@@ -148,6 +148,7 @@
   <ItemGroup>
     <ClInclude Include="GameCommandQueue.h" />
     <ClInclude Include="SendCommandQueue.h" />
+    <ClInclude Include="..\..\Shared\PlayerLife.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

@@ -21,7 +21,8 @@ enum class CommandType       // 큐에 넣을 명령의 종류를 정의
     BossHpTestRequested,
     PositionUpdated,        // 플레이어 좌표 갱신
     ItemPickupRequested,    // 아이템 획득 요청
-    HpUpdated               // 플레이어 체력 변경
+    HpUpdated,              // 플레이어 체력 변경
+    DeathReported           // 플레이어 사망 보고
 };
 
 struct GameCommand           // 큐에 들어가는 명령
@@ -35,6 +36,7 @@ struct GameCommand           // 큐에 들어가는 명령
     std::uint32_t itemId = 0; // 획득 요청 아이템 고유 번호
     int hp = 0; // 변경 후 현재 체력
     int bossHits = 0;
+    bool isDead = false;
 };
 
 class GameCommandQueue

@@ -24,6 +24,8 @@ public:
 
     static constexpr UINT BossPositionChangedMessage = WM_APP + 9;
     static constexpr UINT PlayerShotMessage = WM_APP + 10;
+    static constexpr UINT DeathChangedMessage = WM_APP + 11; // 플레이어 사망 상태 알림
+    static constexpr UINT RespawnChangedMessage = WM_APP + 12; // 부활 시간과 복귀 상태 알림
     ClientNetwork() = default;
     ~ClientNetwork();
 
@@ -37,6 +39,8 @@ public:
 
     void SetLocalScore(int score, int itemScore = 0); // 아이템 점수를 제외한 기본 점수 송신
     void SetLocalHp(int hp); // 변경된 현재 체력의 즉시 송신 요청
+    void SetLocalDeath(bool isDead);
+    bool PopRespawn(Protocol::PlayerRespawn& state);
     bool RequestItemPickup(std::uint32_t itemId);
     bool GetRemotePosition(Protocol::PlayerPosition& position);
     bool PopItemSpawn(Protocol::ItemSpawn& item);
@@ -79,6 +83,9 @@ private:
     bool scorePending = false;
     int localHp = -1; // 마지막 송신 요청 체력
     std::queue<int> hpChanges; // 체력 변경 순서를 보존하는 송신 대기열
+    int localDeath = -1;
+    std::queue<bool> deathChanges;
+    std::queue<Protocol::PlayerRespawn> respawnUpdates;
 
 
 	int pendingBossHits = 0;    // 보스 명중 보고 횟수

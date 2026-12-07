@@ -10,6 +10,7 @@
 #include "Client/Input.h"
 #include "Client/Render.h"
 #include "Shared/GameSimulation.h"
+#include "Shared/PlayerLife.h"
 
 
 #pragma comment(lib, "msimg32.lib")
@@ -340,6 +341,28 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
     auto finishRound = [&](RoundOutcome outcome)
     {
+        if (outcome == RoundOutcome::Lost)
+        {
+            PlayerState& player = gameState.players[0];
+            if (player.respawnSeconds > 0)
+                return;
+            const int seconds = player.hasRebirth ? FastRespawnSeconds : RespawnSeconds;
+            PlayerLife::Spectate(player, seconds);
+            gameState.pendingBossShotHits = 0;
+            input.Reset();
+            bGamePause = false;
+            SetTimer(hWnd, 1, 17, nullptr);
+            SetTimer(hWnd, 2, 17, nullptr);
+            SetTimer(hWnd, 3, 100, nullptr);
+            if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
+            {
+                network->SetLocalHp(0);
+                network->SetLocalDeath(true);
+                network->StopPositionUpdates();
+            }
+            InvalidateRect(hWnd, nullptr, FALSE);
+            return;
+        }
         bGameClear = outcome == RoundOutcome::Won;
         input.Reset();
         bGameOver = true;
@@ -651,9 +674,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			// 아이템을 먹은 동안에는 짝수 프레임에서만 캐릭터를 표시합니다.
 			const bool showPlayerSprite = !player.blinking || player.blinkTicks % 2 == 0;
 
-			render.DrawPlayer(mdc, playerImage,
-				player.x, player.y, player.size, player.hp, showPlayerSprite);
-            if (remoteVisible)
+			if (player.alive)
+                render.DrawPlayer(mdc, playerImage,
+                    player.x, player.y, player.size, player.hp, showPlayerSprite);
+            if (remoteVisible && gameState.players[1].alive)
             {
                 const PlayerState& remote = gameState.players[1];
                 render.DrawPlayer(mdc, playerImage, remote.x, remote.y,
@@ -728,7 +752,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			}
 
 			// 부활 효과
-			if (player.revive)
+			if (player.alive && player.revive)
 			{
 				render.DrawSprite(mdc, reviveImage[player.reviveAnimation],
 					player.x, player.y, 100, 100, reviveImageW, reviveImageH);
@@ -832,6 +856,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			render.DrawScores(mdc, player1Score, player2Score, player1Hp, player2Hp);
 		}
 
+        if (bGameStart && !bGameOver && !gameState.players[0].alive)
+            render.DrawSpectator(mdc, client.right, client.bottom, gameState.players[0].respawnSeconds);
 		ReportFps(bGameStart && !bGameOver && !bGamePause);
 
 
@@ -897,6 +923,65 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         occupied[0] = occupied[1] = false;
         InvalidateRect(hWnd, nullptr, FALSE);
         break;
+
+    case ClientNetwork::DeathChangedMessage:
+    {
+        const int number = static_cast<int>(wParam);
+        if (!bGameStart || bGameOver || number < 1 || number > 2 || !occupied[number - 1])
+            break;
+        if (lParam != 0)
+        {
+            if (number == myPlayerNumber)
+                finishRound(RoundOutcome::Lost);
+            else
+            {
+                PlayerLife::Spectate(gameState.players[1], RespawnSeconds);
+                remoteVisible = false;
+            }
+        }
+        InvalidateRect(hWnd, nullptr, FALSE);
+        break;
+    }
+
+    case ClientNetwork::RespawnChangedMessage:
+    {
+        auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+        Protocol::PlayerRespawn state;
+        if (!network || !network->PopRespawn(state) || !bGameStart || bGameOver ||
+            myPlayerNumber < 1 || myPlayerNumber > 2 || !occupied[state.playerNumber - 1])
+            break;
+        const bool local = state.playerNumber == myPlayerNumber;
+        PlayerState& player = gameState.players[local ? 0 : 1];
+        if (state.remainingSeconds > 0)
+        {
+            PlayerLife::Spectate(player, state.remainingSeconds);
+            if (local)
+            {
+                input.Reset();
+                network->StopPositionUpdates();
+                gameState.pendingBossShotHits = 0;
+            }
+            else
+                remoteVisible = false;
+        }
+        else
+        {
+            PlayerLife::Respawn(player, state.x, state.y, state.hp);
+            if (local)
+            {
+                input.Reset();
+                gameState.pendingBossShotHits = 0;
+                network->SetLocalDeath(false);
+                network->SetLocalHp(player.hp);
+                network->SetLocalPosition(player.x, player.y);
+                PlayGameEvent(GameEvent::Revived);
+            }
+            else
+                remoteVisible = occupied[0] && occupied[1];
+        }
+        InvalidateRect(hWnd, nullptr, FALSE);
+        break;
+    }
 
     case ClientNetwork::HpChangedMessage:
     {
@@ -980,7 +1065,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
                 network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
             }
 
-            if (!bGameOver)
+            if (!bGameOver && gameState.players[0].alive)
                 gameState.pendingBossShotHits += position.hits;
 
             for (int i = 0; i < MAX_REDCIRCLE; ++i)
@@ -1012,7 +1097,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         Protocol::PlayerShot shot;
         while (network && network->PopRemoteShot(shot))
         {
-            if (bGameStart && !bGameOver && occupied[0] && occupied[1])
+            if (bGameStart && !bGameOver && occupied[0] && occupied[1] && gameState.players[1].alive)
                 SpawnRemoteBullet(gameState, shot.x, shot.y);
         }
         return 0;
@@ -1022,7 +1107,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
     {
         auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
         Protocol::PlayerPosition position;
-        if (bGameStart && !bGameOver && occupied[0] && occupied[1] && network &&
+        if (bGameStart && !bGameOver && occupied[0] && occupied[1] && gameState.players[1].alive && network &&
             network->GetRemotePosition(position) && position.playerNumber != myPlayerNumber)
         {
             gameState.players[1].x = position.x;
@@ -1146,6 +1231,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
             network->SetLocalPosition(gameState.players[0].x, gameState.players[0].y);
             network->SetLocalScore(gameState.players[0].score, gameState.players[0].itemScore);
             network->SetLocalHp(gameState.players[0].hp);
+            network->SetLocalDeath(false);
         }
         PlaySound(Assets::background_bgm().c_str(), nullptr, SND_FILENAME | SND_ASYNC | SND_LOOP);
         SetTimer(hWnd, 1, 17, nullptr);
@@ -1243,7 +1329,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 			break;
 		}
 
-		if (bGameStart && !bGamePause && !bGameClear)
+		if (bGameStart && !bGamePause && !bGameClear && gameState.players[0].alive)
 		{
 			input.OnKeyDown(static_cast<unsigned int>(wParam));
 		}
@@ -1251,7 +1337,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		switch (wParam)
 		{
 		case VK_F1:  // 게임 퍼즈
-			if (!bGameStart || bGameClear) break;
+			if (!bGameStart || bGameClear || !gameState.players[0].alive) break;
 			input.Reset();
 			if (bGamePause == false)
 			{
@@ -1290,6 +1376,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 		{
 		case 1:
 		{
+			if (!gameState.players[0].alive)
+                break;
 			auto* network = reinterpret_cast<ClientNetwork*>(
 				GetWindowLongPtrW(hWnd, GWLP_USERDATA));
 			if (UpdatePlayer(gameState, bounds, input.ConsumeCommand()))

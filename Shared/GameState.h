@@ -7,6 +7,8 @@ constexpr int GAME_WIDTH = 800;
 constexpr int GAME_HEIGHT = 700;
 constexpr int MAX_PLAYERS = 2;
 constexpr int MAX_PLAYER_HP = 10;
+constexpr int RespawnSeconds = 10;
+constexpr int FastRespawnSeconds = 5;
 constexpr int MAX_BULLET = 10;
 constexpr int MAX_REDCIRCLE = 10;
 constexpr int MAX_ITEM = 15;
@@ -24,6 +26,7 @@ struct PlayerState
     int score = 0;
     int itemScore = 0; // 서버에서 확정한 아이템 획득 점수
     bool alive = true;
+    int respawnSeconds = 0; // 서버 기준 부활까지 남은 초
     bool hasRebirth = false;
     bool revive = false;
     int reviveAnimation = 0;

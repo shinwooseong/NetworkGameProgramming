@@ -77,8 +77,39 @@ void ClientNetwork::StopPositionUpdates()
     std::lock_guard lock(stateMutex);
     positionEnabled = false;
     pickupRequests = {};
+    outgoingShots = {};
 }
 
+
+void ClientNetwork::SetLocalDeath(bool isDead)
+{
+    if (sock == INVALID_SOCKET)
+        return;
+    {
+        std::lock_guard lock(stateMutex);
+        if (localDeath == static_cast<int>(isDead))
+            return;
+        localDeath = static_cast<int>(isDead);
+        deathChanges.push(isDead);
+        if (isDead)
+        {
+            positionEnabled = false;
+            pickupRequests = {};
+            outgoingShots = {};
+        }
+    }
+    sendReady.notify_one();
+}
+
+bool ClientNetwork::PopRespawn(Protocol::PlayerRespawn& state)
+{
+    std::lock_guard lock(stateMutex);
+    if (respawnUpdates.empty())
+        return false;
+    state = respawnUpdates.front();
+    respawnUpdates.pop();
+    return true;
+}
 
 void ClientNetwork::RequestBossHpTest()
 {
@@ -224,7 +255,7 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
         {
             std::unique_lock lock(stateMutex);
             sendReady.wait_until(lock, stop, nextSend, [this] {
-                return startRequested || !hpChanges.empty() || !pickupRequests.empty() ||
+                return startRequested || !deathChanges.empty() || !hpChanges.empty() || !pickupRequests.empty() ||
                     scorePending || pendingBossHits > 0 || bossHpTestRequested || !outgoingShots.empty();
             });
             if (stop.stop_requested())
@@ -233,6 +264,11 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
             {
                 packet = Protocol::SerializePacket(Protocol::StartRequestPacket{Protocol::StartRequestType});
                 startRequested = false;
+            }
+            else if (!deathChanges.empty())
+            {
+                packet = Protocol::SerializePacket(Protocol::MakeDeathPacket(0, deathChanges.front()));
+                deathChanges.pop();
             }
             else if (!hpChanges.empty())
             {
@@ -321,6 +357,9 @@ void ClientNetwork::Disconnect()
         scorePending = false;
         localHp = -1;
         hpChanges = {};
+        localDeath = -1;
+        deathChanges = {};
+        respawnUpdates = {};
         bossPosition = {};
         pendingBossHits = 0;
         outgoingShots = {};
@@ -345,7 +384,8 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
         Protocol::LobbyPacketSize, Protocol::PositionPacketSize,
         Protocol::ScorePacketSize, Protocol::ItemSpawnPacketSize,
         Protocol::ItemPickedUpPacketSize, Protocol::HpPacketSize, Protocol::BossPositionPacketSize,
-        Protocol::PlayerShotPacketSize})> packet{}; // 최대 수신 패킷 버퍼
+        Protocol::PlayerShotPacketSize, Protocol::DeathPacketSize,
+        Protocol::RespawnPacketSize})> packet{}; // 최대 수신 패킷 버퍼
     int filled = 0;
     int expected = 1; // 첫 바이트의 타입 선행 수신
     while (!stop.stop_requested())
@@ -373,6 +413,8 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             case Protocol::PlayerHpType: expected = Protocol::HpPacketSize; break;
             case Protocol::BossPositionType: expected = Protocol::BossPositionPacketSize; break;
             case Protocol::PlayerShotType: expected = Protocol::PlayerShotPacketSize; break;
+            case Protocol::PlayerDeathType: expected = Protocol::DeathPacketSize; break;
+            case Protocol::PlayerRespawnType: expected = Protocol::RespawnPacketSize; break;
             default:
                 shutdown(connectedSocket, SD_BOTH);
                 PostMessageW(window_, ConnectionLostMessage, 0, 0);
@@ -484,6 +526,28 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
                 incomingShots.push(shot);
             }
             PostMessageW(window_, PlayerShotMessage, 0, 0);
+        }
+        else if (packet[0] == Protocol::PlayerDeathType)
+        {
+            Protocol::DeathPacket deathPacket{};
+            std::copy_n(packet.begin(), deathPacket.size(), deathPacket.begin());
+            Protocol::PlayerDeath death;
+            if (!Protocol::ReadDeath(deathPacket, death) || death.playerNumber < 1)
+                break;
+            PostMessageW(window_, DeathChangedMessage, death.playerNumber, death.isDead ? 1 : 0);
+        }
+        else if (packet[0] == Protocol::PlayerRespawnType)
+        {
+            Protocol::RespawnPacket respawnPacket{};
+            std::copy_n(packet.begin(), respawnPacket.size(), respawnPacket.begin());
+            Protocol::PlayerRespawn state;
+            if (!Protocol::ReadRespawn(respawnPacket, state))
+                break;
+            {
+                std::lock_guard lock(stateMutex);
+                respawnUpdates.push(state);
+            }
+            PostMessageW(window_, RespawnChangedMessage, 0, 0);
         }
         filled = 0;
         expected = 1;

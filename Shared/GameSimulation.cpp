@@ -193,14 +193,6 @@ bool ApplyObstacleHit(PlayerState& player, std::vector<GameEvent>& events)
 {
     --player.hp;
     events.push_back(GameEvent::PlayerHit);
-    if (player.hasRebirth && player.hp <= 0)
-    {
-        player.hp = 5;
-        player.hasRebirth = false;
-        player.revive = true;
-        player.reviveAnimation = 0;
-        events.push_back(GameEvent::Revived);
-    }
     return player.hp <= 0;
 }
 
@@ -208,6 +200,8 @@ bool ApplyBossShotHits(GameState& state, std::vector<GameEvent>& events)
 {
     const int hits = state.pendingBossShotHits;
     state.pendingBossShotHits = 0;
+    if (!state.players[0].alive || state.players[0].hp <= 0)
+        return false;
 
     for (int i = 0; i < hits; ++i)
     {
@@ -236,7 +230,7 @@ bool ApplyItem(GameState& state, ItemType type, std::vector<GameEvent>& events)
         break;
     case ITEM_POSION:
         player.hp -= 2;
-        if (player.hp <= 0 && !player.hasRebirth)
+        if (player.hp <= 0)
             return true;
         events.push_back(GameEvent::Poisoned);
         break;
@@ -259,6 +253,8 @@ bool ApplyItem(GameState& state, ItemType type, std::vector<GameEvent>& events)
 bool CheckItemPickups(GameState& state, WorldStep& step)
 {
     PlayerState& player = state.players[0];
+    if (!player.alive || player.hp <= 0)
+        return false;
     const HitBox playerBox = MakeHitBox(player.x, player.y, player.size, 10);
     for (Item& item : state.items)
     {
@@ -351,7 +347,8 @@ WorldStep ApplySharedItemPickup(GameState& state, std::uint32_t itemId,
             player.blinkTicks = 0;
         }
 
-        if ((isCollector || type == ITEM_FOG) && ApplyItem(state, type, step.events))
+        if (((isCollector && player.alive && player.hp > 0) || type == ITEM_FOG) &&
+            ApplyItem(state, type, step.events))
         {
             player.alive = false;
             step.outcome = RoundOutcome::Lost;
@@ -379,6 +376,8 @@ void UpdateEnemyMovement(Enemy& enemy, const GameBounds& bounds)
 // 기존 SpawnRedCircle() 삭제 후
 bool SpawnBossShot(GameState& state, const PlayerState& target)
 {
+    if (!target.alive || target.hp <= 0)
+        return false;
     const Enemy& enemy = state.enemy;
 
     for (Obstacle& shot : state.redCircles)
@@ -427,6 +426,8 @@ std::array<int, MAX_PLAYERS> UpdateBossShots(GameState& state, const GameBounds&
         for (int slot = 0; slot < MAX_PLAYERS; ++slot)
         {
             const PlayerState& player = state.players[slot];
+            if (!player.alive || player.hp <= 0)
+                continue;
             if (!Overlaps(shotBox, MakeHitBox(player.x, player.y, player.size, 20))) {
                 continue;
             }
@@ -474,6 +475,8 @@ void ResetGame(GameState& state, const GameBounds& bounds)
 bool UpdatePlayer(GameState& state, const GameBounds& bounds, const InputCommand& command)
 {
     PlayerState& player = state.players[0];
+    if (!player.alive || player.hp <= 0)
+        return false;
     MovePlayer(player.x, player.y, player.size, player.speed,
         command, bounds.left, bounds.right, 150, bounds.bottom);
     if (!command.firePressed)
@@ -525,14 +528,12 @@ WorldStep UpdateWorld(GameState& state, const GameBounds& bounds)
         }
     }
 
+    const bool wasAlive = player.alive;
     const bool circleKilled = ApplyBossShotHits(state, step.events);
     const bool itemKilled = CheckItemPickups(state, step);
-    player.alive = !(circleKilled || itemKilled);
-    if (!player.alive)
-    {
+    player.alive = wasAlive && player.hp > 0 && !(circleKilled || itemKilled);
+    if (wasAlive && !player.alive)
         step.outcome = RoundOutcome::Lost;
-        return step;
-    }
 
     for (Item& item : state.items)
     {
@@ -701,6 +702,8 @@ void UpdateBossPhaseAndMeteor(GameState& state, const GameBounds& bounds, std::a
     for (int slot = 0; slot < MAX_PLAYERS; ++slot)
     {
         const PlayerState& player = state.players[slot];
+        if (!player.alive || player.hp <= 0)
+            continue;
         if (Overlaps(meteorBox, MakeHitBox(player.x, player.y, player.size)))
         {
             ++hits[slot];

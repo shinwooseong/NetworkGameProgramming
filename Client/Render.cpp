@@ -345,6 +345,28 @@ void Render::DrawResultScreen(HDC dc, int width, int height,
     SetBkMode(dc, oldMode);
 }
 
+void Render::DrawSpectator(HDC dc, int width, int height, int remainingSeconds)
+{
+    constexpr int panelSize = 107;
+    constexpr int margin = 12;
+    RECT panel{width - margin - panelSize, height - margin - panelSize,
+        width - margin, height - margin};
+    FillRect(dc, &panel, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    const COLORREF oldColor = SetTextColor(dc, RGB(255, 255, 255));
+    const int oldMode = SetBkMode(dc, TRANSPARENT);
+    wchar_t text[80]{};
+    swprintf_s(text, _countof(text), L"관전 중\n부활까지 %d초",
+        (std::max)(0, remainingSeconds));
+    RECT textSize{0, 0, panelSize - margin * 2, 0};
+    DrawTextW(dc, text, -1, &textSize, DT_CALCRECT | DT_CENTER | DT_NOPREFIX);
+    RECT textRect{panel.left + margin,
+        panel.top + (panelSize - (textSize.bottom - textSize.top)) / 2,
+        panel.right - margin, panel.bottom - margin};
+    DrawTextW(dc, text, -1, &textRect, DT_CENTER | DT_TOP | DT_NOPREFIX);
+    SetBkMode(dc, oldMode);
+    SetTextColor(dc, oldColor);
+}
+
 void Render::DrawScores(HDC dc, int player1Score, int player2Score,
     int player1Hp, int player2Hp)
 {

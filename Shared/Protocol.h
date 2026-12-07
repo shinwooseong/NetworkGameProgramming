@@ -49,6 +49,8 @@ namespace Protocol
 
     constexpr std::uint8_t BossHpTestRequestType = 12;
     constexpr std::uint8_t PlayerShotType = 13;
+    constexpr std::uint8_t PlayerDeathType = 14; // 플레이어 사망 여부 메시지 번호
+    constexpr std::uint8_t PlayerRespawnType = 15; // 부활 대기 시간과 복귀 상태 메시지 번호
     constexpr int PlayerShotPacketSize = 9;
     using PlayerShotPacket = std::array<std::uint8_t, PlayerShotPacketSize>;
     constexpr int BossHitReportPacketSize = 2;
@@ -110,6 +112,27 @@ namespace Protocol
         HpPacketSize = HpValue + 4    // 전체 패킷 크기 6바이트
     };
     using HpPacket = std::array<std::uint8_t, HpPacketSize>;
+
+    enum DeathField : int
+    {
+        DeathType = 0,       // 메시지 종류
+        DeathPlayerNumber,   // 플레이어 번호
+        DeathValue,          // 생존 0 또는 사망 1
+        DeathPacketSize      // 전체 패킷 크기 3바이트
+    };
+    using DeathPacket = std::array<std::uint8_t, DeathPacketSize>;
+
+    enum RespawnField : int
+    {
+        RespawnType = 0,
+        RespawnPlayerNumber,
+        RespawnRemainingSeconds,
+        RespawnHp = RespawnRemainingSeconds + 4,
+        RespawnX = RespawnHp + 4,
+        RespawnY = RespawnX + 4,
+        RespawnPacketSize = RespawnY + 4 // 전체 패킷 크기 18바이트
+    };
+    using RespawnPacket = std::array<std::uint8_t, RespawnPacketSize>;
 
     inline void WriteFloat(std::uint8_t* destination, float value)
     {
@@ -498,6 +521,74 @@ namespace Protocol
             return false;
 
         health = { packet[HpPlayerNumber], static_cast<int>(value) };
+        return true;
+    }
+
+    struct PlayerDeath
+    {
+        std::uint8_t playerNumber = 0; // 클라이언트 송신 시 0, 서버 중계 시 실제 번호 1 또는 2
+        bool isDead = false; // 플레이어 사망 여부
+    };
+    inline DeathPacket MakeDeathPacket(std::uint8_t playerNumber, bool isDead)
+    {
+        DeathPacket packet{};
+        packet[DeathType] = PlayerDeathType;
+        packet[DeathPlayerNumber] = playerNumber;
+        packet[DeathValue] = isDead ? 1 : 0;
+        return packet;
+    }
+    inline bool ReadDeath(const DeathPacket& packet, PlayerDeath& death)
+    {
+        if (packet[DeathType] != PlayerDeathType ||
+            packet[DeathPlayerNumber] > MAX_PLAYERS || packet[DeathValue] > 1)
+            return false;
+
+        death = {packet[DeathPlayerNumber], packet[DeathValue] != 0};
+        return true;
+    }
+
+    struct PlayerRespawn
+    {
+        std::uint8_t playerNumber = 0;
+        int remainingSeconds = 0;
+        int hp = MAX_PLAYER_HP;
+        float x = 0.0f;
+        float y = 0.0f;
+    };
+    inline RespawnPacket MakeRespawnPacket(const PlayerRespawn& state)
+    {
+        RespawnPacket packet{};
+        packet[RespawnType] = PlayerRespawnType;
+        packet[RespawnPlayerNumber] = state.playerNumber;
+        for (int i = 0; i < 4; ++i)
+        {
+            packet[RespawnRemainingSeconds + i] = static_cast<std::uint8_t>(
+                static_cast<std::uint32_t>(state.remainingSeconds) >> (24 - i * 8));
+            packet[RespawnHp + i] = static_cast<std::uint8_t>(
+                static_cast<std::uint32_t>(state.hp) >> (24 - i * 8));
+        }
+        WriteFloat(packet.data() + RespawnX, state.x);
+        WriteFloat(packet.data() + RespawnY, state.y);
+        return packet;
+    }
+    inline bool ReadRespawn(const RespawnPacket& packet, PlayerRespawn& state)
+    {
+        if (packet[RespawnType] != PlayerRespawnType ||
+            packet[RespawnPlayerNumber] < 1 || packet[RespawnPlayerNumber] > MAX_PLAYERS)
+            return false;
+        std::uint32_t seconds = 0, hp = 0;
+        for (int i = 0; i < 4; ++i)
+        {
+            seconds = (seconds << 8) | packet[RespawnRemainingSeconds + i];
+            hp = (hp << 8) | packet[RespawnHp + i];
+        }
+        const float x = ReadFloat(packet.data() + RespawnX);
+        const float y = ReadFloat(packet.data() + RespawnY);
+        if (seconds > RespawnSeconds || hp > MAX_PLAYER_HP ||
+            (seconds > 0 && hp != 0) || (seconds == 0 && hp == 0) ||
+            !std::isfinite(x) || !std::isfinite(y) || x < 0 || x > GAME_WIDTH || y < 0 || y > GAME_HEIGHT)
+            return false;
+        state = {packet[RespawnPlayerNumber], static_cast<int>(seconds), static_cast<int>(hp), x, y};
         return true;
     }
 }

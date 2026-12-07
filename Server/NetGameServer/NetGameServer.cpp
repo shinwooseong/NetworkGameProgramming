@@ -17,6 +17,7 @@
 #include "GameCommandQueue.h"
 #include "SendCommandQueue.h"
 #include "../../Shared/GameSimulation.h"
+#include "../../Shared/PlayerLife.h"
 
 #define SERVERPORT 9000
 #define BUFSIZE    1024
@@ -154,6 +155,7 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         type == Protocol::PlayerPositionType ? Protocol::PositionPacketSize :
                         type == Protocol::PlayerScoreType ? Protocol::ScorePacketSize :
                         type == Protocol::PlayerHpType ? Protocol::HpPacketSize :
+                        type == Protocol::PlayerDeathType ? Protocol::DeathPacketSize :
                         type == Protocol::ItemPickupRequestType ? Protocol::ItemPickupRequestPacketSize :
                         type == Protocol::BossHitReportType ? Protocol::BossHitReportPacketSize :
                         type == Protocol::PlayerShotType ? Protocol::PlayerShotPacketSize :
@@ -181,6 +183,21 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         }
                         GameCommand command{CommandType::ItemPickupRequested, slot, session};
                         command.itemId = request.itemId;
+                        queue.Push(command);
+                    }
+                    else if (type == Protocol::PlayerDeathType)
+                    {
+                        Protocol::DeathPacket packet{};
+                        std::copy_n(input.begin() + consumed, packet.size(), packet.begin());
+                        Protocol::PlayerDeath death;
+                        if (!Protocol::ReadDeath(packet, death))
+                        {
+                            invalidPacket = true;
+                            consumed = input.size();
+                            break;
+                        }
+                        GameCommand command{CommandType::DeathReported, slot, session};
+                        command.isDead = death.isDead;
                         queue.Push(command);
                     }
                     else if (type == Protocol::PlayerHpType)
@@ -386,6 +403,28 @@ void QueuePlayerScore(const std::array<std::shared_ptr<ClientSession>, 2>& sessi
             sendQueue.Push({session, Protocol::SerializePacket(packet)});
 }
 
+void QueueDeathState(const std::array<std::shared_ptr<ClientSession>, MAX_PLAYERS>& sessions,
+    SendCommandQueue& sendQueue, int slot, bool dead)
+{
+    const auto packet = Protocol::MakeDeathPacket(static_cast<std::uint8_t>(slot + 1), dead);
+    for (const auto& session : sessions)
+        if (session)
+            sendQueue.Push({session, Protocol::SerializePacket(packet)});
+}
+
+void QueueRespawnState(const std::array<std::shared_ptr<ClientSession>, MAX_PLAYERS>& sessions,
+    SendCommandQueue& sendQueue, int slot, int remaining)
+{
+    const float x = GAME_WIDTH / 2.0f - 50.0f + (slot == 0 ? -70.0f : 70.0f);
+    const float y = GAME_HEIGHT - 150.0f;
+    const Protocol::PlayerRespawn state{static_cast<std::uint8_t>(slot + 1), remaining,
+        remaining > 0 ? 0 : MAX_PLAYER_HP, x, y};
+    const auto packet = Protocol::MakeRespawnPacket(state);
+    for (const auto& session : sessions)
+        if (session)
+            sendQueue.Push({session, Protocol::SerializePacket(packet)});
+}
+
 void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueue& sendQueue)
 {
     std::array<std::shared_ptr<ClientSession>, 2> sessions{};   // 대기방 슬롯 두 자리
@@ -411,6 +450,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
     std::array<Clock::time_point, 2> positionUpdatedAt{};
     std::array<int, 2> baseScores{};
     std::array<int, 2> itemScores{};
+    std::array<PlayerLife::RespawnTimer, MAX_PLAYERS> lives{};
     std::array<int, 2> latestHp{-1, -1}; // 최초 수신 전의 미확인 체력
     std::mt19937 itemRandom(std::random_device{}());
 
@@ -424,10 +464,49 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
         }
     };
 
+    const auto beginDeath = [&](int slot)
+    {
+        if (!PlayerLife::BeginDeath(lives[slot], Clock::now()))
+            return;
+        const int seconds = PlayerLife::RemainingSeconds(lives[slot], Clock::now());
+        PlayerLife::Spectate(bossWorld.players[slot], seconds);
+        latestHp[slot] = 0;
+        hasPosition[slot] = false;
+        lives[slot].lastSentSeconds = seconds;
+        QueueDeathState(sessions, sendQueue, slot, true);
+        QueueRespawnState(sessions, sendQueue, slot, seconds);
+    };
+
     while (!stop.stop_requested())
     {
         const bool roundActive =
             gameStarted && sessions[0] && sessions[1] && bossWorld.enemy.hp > 0;
+        if (roundActive)
+        {
+            const auto now = Clock::now();
+            for (int slot = 0; slot < MAX_PLAYERS; ++slot)
+            {
+                if (!lives[slot].dead)
+                    continue;
+                const int seconds = PlayerLife::RemainingSeconds(lives[slot], now);
+                if (seconds == lives[slot].lastSentSeconds)
+                    continue;
+                lives[slot].lastSentSeconds = seconds;
+                if (seconds == 0)
+                {
+                    const float x = GAME_WIDTH / 2.0f - 50.0f + (slot == 0 ? -70.0f : 70.0f);
+                    const float y = GAME_HEIGHT - 150.0f;
+                    PlayerLife::Respawn(bossWorld.players[slot], x, y, MAX_PLAYER_HP);
+                    lives[slot].dead = false;
+                    latestHp[slot] = MAX_PLAYER_HP;
+                    positions[slot] = {static_cast<std::uint8_t>(slot + 1), x, y};
+                    hasPosition[slot] = true;
+                    positionUpdatedAt[slot] = now;
+                    QueueDeathState(sessions, sendQueue, slot, false);
+                }
+                QueueRespawnState(sessions, sendQueue, slot, seconds);
+            }
+        }
         if (roundActive && Clock::now() >= nextBossUpdate)
         {
             UpdateEnemyMovement(bossWorld.enemy, NetworkGameBounds);
@@ -438,6 +517,8 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             if (now >= nextBossShot)
             {
                 nextBossShot = now + std::chrono::seconds(1);
+                if (!bossWorld.players[targetSlot].alive)
+                    targetSlot = 1 - targetSlot;
                 if (SpawnBossShot(bossWorld, bossWorld.players[targetSlot]) &&
                     ++shotsAtTarget == 3)
                 {
@@ -496,6 +577,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             baseScores[slot] = 0;
             itemScores[slot] = 0;
             latestHp[slot] = -1;
+            lives[slot] = {};
             sessions[slot] = command.session; // 대기방 슬롯에 새 세션 등록
 
             if (hostPlayerNumber == 0)
@@ -507,7 +589,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
         case CommandType::PlayerShotFired:
         {
             if (!gameStarted || sessions[slot] != command.session ||
-                bossWorld.enemy.hp <= 0 || latestHp[slot] == 0 ||
+                bossWorld.enemy.hp <= 0 || lives[slot].dead || latestHp[slot] == 0 ||
                 command.x < 0.0f || command.x > GAME_WIDTH ||
                 command.y < 0.0f || command.y > GAME_HEIGHT)
                 continue;
@@ -521,7 +603,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
         }
 
         case CommandType::PositionUpdated:
-            if (!gameStarted || sessions[slot] != command.session)
+            if (!gameStarted || sessions[slot] != command.session || lives[slot].dead)
                 continue;
             if (!std::isfinite(command.x) || !std::isfinite(command.y) ||
                 command.x < -100.0f || command.x > GAME_WIDTH ||
@@ -554,13 +636,27 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             if (!gameStarted || sessions[slot] != command.session ||
                 command.hp < 0 || command.hp > MAX_PLAYER_HP || latestHp[slot] == command.hp)
                 continue;
+            if (lives[slot].dead)
+                continue;
             latestHp[slot] = command.hp;
+            bossWorld.players[slot].hp = command.hp;
+            bossWorld.players[slot].alive = command.hp > 0;
+            if (command.hp == 0)
+            {
+                beginDeath(slot);
+                continue;
+            }
             // 송신 연결 기준 플레이어 번호와 변경 체력의 즉시 중계
             if (const auto& other = sessions[1 - slot])
                 sendQueue.Push({other, Protocol::SerializePacket(Protocol::MakeHpPacket(
                     static_cast<std::uint8_t>(playerNumber), command.hp))});
             continue;
         }
+
+        case CommandType::DeathReported:
+            if (gameStarted && sessions[slot] == command.session && bossWorld.enemy.hp > 0 && command.isDead)
+                beginDeath(slot);
+            continue;
 
         case CommandType::ItemPickupRequested:
         {
@@ -573,6 +669,8 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
                 continue;
 
             // 다른 요청 처리 이전의 획득 확정과 슬롯 해제
+            if (item->spawn.kind == Protocol::ItemKind::Rebirth)
+                lives[slot].hasRebirth = true;
             item->claimed = true;
             item->occupiedUntil = itemTick;
             itemScores[slot] += (std::min)(30, (std::numeric_limits<int>::max)() - itemScores[slot]);
@@ -639,6 +737,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             baseScores.fill(0);
             itemScores.fill(0);
             latestHp.fill(-1);
+            lives = {};
             nextItemTick = Clock::now() + std::chrono::milliseconds(100);
             ResetGame(bossWorld, NetworkGameBounds);
             creditedBossHits = {};
@@ -667,6 +766,8 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             baseScores[slot] = 0;
             itemScores[slot] = 0;
             latestHp[slot] = -1;
+            lives[slot] = {};
+            bossWorld.players[slot].alive = false;
             sessions[slot].reset(); // 이탈한 슬롯의 세션 참조 해제
 
             if (hostPlayerNumber == playerNumber)
