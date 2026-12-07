@@ -148,6 +148,7 @@
     <ClInclude Include="Client\Render.h" />
     <ClInclude Include="Shared\GameSimulation.h" />
     <ClInclude Include="Shared\PlayerLife.h" />
+    <ClInclude Include="Shared\PauseControl.h" />
     <ClInclude Include="Shared\GameState.h" />
     <ClInclude Include="Shared\InputCommand.h" />
     <ClInclude Include="Shared\Protocol.h" />

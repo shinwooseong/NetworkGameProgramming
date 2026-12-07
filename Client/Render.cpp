@@ -345,6 +345,17 @@ void Render::DrawResultScreen(HDC dc, int width, int height,
     SetBkMode(dc, oldMode);
 }
 
+void Render::DrawPauseRequest(HDC dc, int width, int height, const wchar_t* text)
+{
+    RECT panel{width / 2 - 110, height - 78, width / 2 + 110, height - 16};
+    FillRect(dc, &panel, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+    const auto oldColor = SetTextColor(dc, RGB(255, 255, 255));
+    const auto oldMode = SetBkMode(dc, TRANSPARENT);
+    DrawTextW(dc, text, -1, &panel, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SetBkMode(dc, oldMode);
+    SetTextColor(dc, oldColor);
+}
+
 void Render::DrawSpectator(HDC dc, int width, int height, int remainingSeconds)
 {
     constexpr int panelSize = 107;

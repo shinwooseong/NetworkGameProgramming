@@ -18,6 +18,7 @@
 #include "SendCommandQueue.h"
 #include "../../Shared/GameSimulation.h"
 #include "../../Shared/PlayerLife.h"
+#include "../../Shared/PauseControl.h"
 
 #define SERVERPORT 9000
 #define BUFSIZE    1024
@@ -156,6 +157,7 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         type == Protocol::PlayerScoreType ? Protocol::ScorePacketSize :
                         type == Protocol::PlayerHpType ? Protocol::HpPacketSize :
                         type == Protocol::PlayerDeathType ? Protocol::DeathPacketSize :
+                        type == Protocol::PauseVoteRequestType ? Protocol::PauseVotePacketSize :
                         type == Protocol::ItemPickupRequestType ? Protocol::ItemPickupRequestPacketSize :
                         type == Protocol::BossHitReportType ? Protocol::BossHitReportPacketSize :
                         type == Protocol::PlayerShotType ? Protocol::PlayerShotPacketSize :
@@ -183,6 +185,21 @@ void ReceiveLoop(std::stop_token stop, SOCKET listenSocket, GameCommandQueue& qu
                         }
                         GameCommand command{CommandType::ItemPickupRequested, slot, session};
                         command.itemId = request.itemId;
+                        queue.Push(command);
+                    }
+                    else if (type == Protocol::PauseVoteRequestType)
+                    {
+                        Protocol::PauseVotePacket packet{};
+                        std::copy_n(input.begin() + consumed, packet.size(), packet.begin());
+                        Protocol::PauseVoteRequest vote;
+                        if (!Protocol::ReadPauseVote(packet, vote))
+                        {
+                            invalidPacket = true;
+                            consumed = input.size();
+                            break;
+                        }
+                        GameCommand command{CommandType::PauseVoted, slot, session};
+                        command.pauseVote = vote;
                         queue.Push(command);
                     }
                     else if (type == Protocol::PlayerDeathType)
@@ -403,6 +420,15 @@ void QueuePlayerScore(const std::array<std::shared_ptr<ClientSession>, 2>& sessi
             sendQueue.Push({session, Protocol::SerializePacket(packet)});
 }
 
+void QueuePauseState(const std::array<std::shared_ptr<ClientSession>, MAX_PLAYERS>& sessions,
+    SendCommandQueue& sendQueue, const Protocol::PauseStatus& status)
+{
+    const auto packet = Protocol::MakePauseStatePacket(status);
+    for (const auto& session : sessions)
+        if (session)
+            sendQueue.Push({session, Protocol::SerializePacket(packet)});
+}
+
 void QueueDeathState(const std::array<std::shared_ptr<ClientSession>, MAX_PLAYERS>& sessions,
     SendCommandQueue& sendQueue, int slot, bool dead)
 {
@@ -440,6 +466,9 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
     int targetSlot = 0;
     int shotsAtTarget = 0;
     GameCommand command{};
+    Protocol::PauseStatus pauseStatus{};
+    Clock::time_point pausedAt{};
+    std::queue<GameCommand> deferredCommands;
 
     auto nextItemTick = Clock::now();
     std::uint32_t itemTick = 0;
@@ -464,11 +493,23 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
         }
     };
 
+    const auto resumeClocks = [&](Clock::time_point now)
+    {
+        const auto elapsed = now - pausedAt;
+        nextBossUpdate += elapsed;
+        nextBossShot += elapsed;
+        nextItemTick += elapsed;
+        for (auto& life : lives)
+            if (life.dead)
+                life.readyAt += elapsed;
+    };
+
     const auto beginDeath = [&](int slot)
     {
-        if (!PlayerLife::BeginDeath(lives[slot], Clock::now()))
+        const auto now = PauseControl::IsPaused(pauseStatus.state) ? pausedAt : Clock::now();
+        if (!PlayerLife::BeginDeath(lives[slot], now))
             return;
-        const int seconds = PlayerLife::RemainingSeconds(lives[slot], Clock::now());
+        const int seconds = PlayerLife::RemainingSeconds(lives[slot], now);
         PlayerLife::Spectate(bossWorld.players[slot], seconds);
         latestHp[slot] = 0;
         hasPosition[slot] = false;
@@ -480,7 +521,8 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
     while (!stop.stop_requested())
     {
         const bool roundActive =
-            gameStarted && sessions[0] && sessions[1] && bossWorld.enemy.hp > 0;
+            gameStarted && sessions[0] && sessions[1] && bossWorld.enemy.hp > 0 &&
+            !PauseControl::IsPaused(pauseStatus.state);
         if (roundActive)
         {
             const auto now = Clock::now();
@@ -549,7 +591,12 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
         const auto deadline = roundActive
             ? (std::min)(nextBossUpdate, nextItemTick)
             : (Clock::time_point::max)();
-        if (!gameQueue.WaitPop(stop, command, deadline))
+        if (!PauseControl::IsPaused(pauseStatus.state) && !deferredCommands.empty())
+        {
+            command = deferredCommands.front();
+            deferredCommands.pop();
+        }
+        else if (!gameQueue.WaitPop(stop, command, deadline))
             continue;
 
         const int slot = command.slot;        // 배열 인덱스 0 또는 1
@@ -560,8 +607,32 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             continue; // 유효하지 않은 슬롯 또는 빈 세션 제외
         }
 
+        if (PauseControl::IsPaused(pauseStatus.state) &&
+            (command.type == CommandType::PlayerShotFired || command.type == CommandType::BossHitReported ||
+             command.type == CommandType::ItemPickupRequested || command.type == CommandType::BossHpTestRequested))
+        {
+            deferredCommands.push(command);
+            continue;
+        }
+
         switch (command.type)           // 접속과 이탈을 구분
         {
+        case CommandType::PauseVoted:
+        {
+            if (!gameStarted || !sessions[0] || !sessions[1] || sessions[slot] != command.session || bossWorld.enemy.hp <= 0)
+                continue;
+            const bool wasPaused = PauseControl::IsPaused(pauseStatus.state);
+            if (!PauseControl::Vote(pauseStatus, playerNumber, command.pauseVote))
+                continue;
+            const bool paused = PauseControl::IsPaused(pauseStatus.state);
+            if (!wasPaused && paused)
+                pausedAt = Clock::now();
+            else if (wasPaused && !paused)
+                resumeClocks(Clock::now());
+            QueuePauseState(sessions, sendQueue, pauseStatus);
+            continue;
+        }
+
         case CommandType::Connected:
             if (gameStarted)
             {
@@ -728,6 +799,8 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
                 hostPlayerNumber != playerNumber || !sessions[0] || !sessions[1])
                 continue;
             gameStarted = true;
+            pauseStatus = {};
+            deferredCommands = {};
             itemTick = 0;
             nextItemId = 1;
             items = {};
@@ -752,6 +825,7 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             for (const auto& session : sessions)
                 sendQueue.Push({session, Protocol::SerializePacket(
                     Protocol::GameStartedPacket{Protocol::GameStartedType})});
+            QueuePauseState(sessions, sendQueue, pauseStatus);
             sendBossPosition({});
             std::printf("[Game] Start approved for both players\n");
             continue;
@@ -760,6 +834,10 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             if (sessions[slot] != command.session)
                 continue; // 현재 슬롯과 일치하지 않는 이탈 명령 제외
 
+            if (PauseControl::IsPaused(pauseStatus.state))
+                resumeClocks(Clock::now());
+            pauseStatus = {};
+            deferredCommands = {};
             positions[slot] = {};
             hasPosition[slot] = false;
             positionUpdatedAt[slot] = {};
@@ -768,7 +846,8 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             latestHp[slot] = -1;
             lives[slot] = {};
             bossWorld.players[slot].alive = false;
-            sessions[slot].reset(); // 이탈한 슬롯의 세션 참조 해제
+            sessions[slot].reset();
+            QueuePauseState(sessions, sendQueue, pauseStatus); // 이탈한 슬롯의 세션 참조 해제
 
             if (hostPlayerNumber == playerNumber)
             {

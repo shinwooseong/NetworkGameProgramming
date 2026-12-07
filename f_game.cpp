@@ -11,6 +11,7 @@
 #include "Client/Render.h"
 #include "Shared/GameSimulation.h"
 #include "Shared/PlayerLife.h"
+#include "Shared/PauseControl.h"
 
 
 #pragma comment(lib, "msimg32.lib")
@@ -338,6 +339,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 	static bool bGameClear; // 보스 쓰러뜨리며 게임종료
 
 	static GameState gameState{};
+    static Protocol::PauseStatus pauseStatus{};
+    static std::chrono::steady_clock::time_point pausedAt{};
 
     auto finishRound = [&](RoundOutcome outcome)
     {
@@ -350,10 +353,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
             PlayerLife::Spectate(player, seconds);
             gameState.pendingBossShotHits = 0;
             input.Reset();
-            bGamePause = false;
-            SetTimer(hWnd, 1, 17, nullptr);
-            SetTimer(hWnd, 2, 17, nullptr);
-            SetTimer(hWnd, 3, 100, nullptr);
+            if (!bGamePause)
+            {
+                SetTimer(hWnd, 1, 17, nullptr);
+                SetTimer(hWnd, 2, 17, nullptr);
+                SetTimer(hWnd, 3, 100, nullptr);
+            }
             if (auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA)))
             {
                 network->SetLocalHp(0);
@@ -858,6 +863,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
         if (bGameStart && !bGameOver && !gameState.players[0].alive)
             render.DrawSpectator(mdc, client.right, client.bottom, gameState.players[0].respawnSeconds);
+        if (bGameStart && !bGameOver)
+            if (const auto* text = PauseControl::PendingText(pauseStatus, myPlayerNumber))
+                render.DrawPauseRequest(mdc, client.right, client.bottom, text);
 		ReportFps(bGameStart && !bGameOver && !bGamePause);
 
 
@@ -923,6 +931,36 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
         occupied[0] = occupied[1] = false;
         InvalidateRect(hWnd, nullptr, FALSE);
         break;
+
+    case ClientNetwork::PauseChangedMessage:
+    {
+        auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+        Protocol::PauseStatus status;
+        std::chrono::steady_clock::time_point receivedAt;
+        if (!network || !network->PopPauseState(status, receivedAt) || !bGameStart || bGameOver)
+            break;
+        const bool wasPaused = bGamePause;
+        pauseStatus = status;
+        bGamePause = PauseControl::IsPaused(status.state);
+        if (!wasPaused && bGamePause)
+        {
+            pausedAt = receivedAt;
+            input.Reset();
+            KillTimer(hWnd, 1);
+            KillTimer(hWnd, 2);
+            KillTimer(hWnd, 3);
+        }
+        else if (wasPaused && !bGamePause)
+        {
+            PauseControl::ShiftItemClocks(gameState, pausedAt, receivedAt);
+            input.Reset();
+            SetTimer(hWnd, 1, 17, nullptr);
+            SetTimer(hWnd, 2, 17, nullptr);
+            SetTimer(hWnd, 3, 100, nullptr);
+        }
+        InvalidateRect(hWnd, nullptr, FALSE);
+        break;
+    }
 
     case ClientNetwork::DeathChangedMessage:
     {
@@ -1217,6 +1255,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
     case ClientNetwork::GameStartedMessage:
         if (bGameStart || bGameOver)
             break;
+        pauseStatus = {};
         input.Reset();
         ResetGame(gameState, {client.left, client.top, client.right, client.bottom});
         gameState.sharedItemSpawns = true;
@@ -1336,24 +1375,23 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
 		switch (wParam)
 		{
-		case VK_F1:  // 게임 퍼즈
-			if (!bGameStart || bGameClear || !gameState.players[0].alive) break;
-			input.Reset();
-			if (bGamePause == false)
-			{
-				bGamePause = true;
-				KillTimer(hWnd, 1);
-				KillTimer(hWnd, 2);
-				KillTimer(hWnd, 3);
-			}
-			else
-			{
-				bGamePause = false;
-				SetTimer(hWnd, 1, 17, NULL); // 방향키 전용 타이머
-				SetTimer(hWnd, 2, 17, NULL); // 다른 객체 이동 및 충돌처리
-				SetTimer(hWnd, 3, 100, NULL); // 각종 시간주기 계산용 ( 장애물,아이템 스폰타이밍 등 )
-			}
-			break;
+        case VK_F1:
+        {
+            if (!bGameStart || bGameOver || bGameClear || !occupied[0] || !occupied[1] ||
+                (lParam & (1LL << 30)) != 0)
+                break;
+            auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
+            if (network && network->RequestPauseVote())
+            {
+                if (pauseStatus.state == Protocol::PauseState::Running || pauseStatus.state == Protocol::PauseState::Paused)
+                {
+                    pauseStatus.state = bGamePause ? Protocol::PauseState::ResumePending : Protocol::PauseState::PausePending;
+                    pauseStatus.requester = static_cast<std::uint8_t>(myPlayerNumber);
+                }
+                InvalidateRect(hWnd, nullptr, FALSE);
+            }
+            break;
+        }
 
 		} // switch
 		break;

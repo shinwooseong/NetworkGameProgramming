@@ -1,6 +1,7 @@
 ﻿#include "ClientNetwork.h"
 #include "../Shared/Protocol.h"
 #include "../Shared/GameState.h"
+#include "../Shared/PauseControl.h"
 #include <ws2tcpip.h>
 #include <cstdio>
 #include <chrono>
@@ -61,6 +62,33 @@ bool ClientNetwork::RequestStart()
         startRequested = true;
     }
     sendReady.notify_one();
+    return true;
+}
+
+bool ClientNetwork::RequestPauseVote()
+{
+    if (sock == INVALID_SOCKET)
+        return false;
+    {
+        std::lock_guard lock(stateMutex);
+        const bool pending = pauseStatus.state == Protocol::PauseState::PausePending ||
+            pauseStatus.state == Protocol::PauseState::ResumePending;
+        pauseVotes.push({pending ? pauseStatus.requestId : 0,
+            PauseControl::IsPaused(pauseStatus.state) ? Protocol::PauseAction::Resume : Protocol::PauseAction::Pause});
+    }
+    sendReady.notify_one();
+    return true;
+}
+
+bool ClientNetwork::PopPauseState(Protocol::PauseStatus& status,
+    std::chrono::steady_clock::time_point& receivedAt)
+{
+    std::lock_guard lock(stateMutex);
+    if (pauseUpdates.empty())
+        return false;
+    status = pauseUpdates.front().status;
+    receivedAt = pauseUpdates.front().receivedAt;
+    pauseUpdates.pop();
     return true;
 }
 
@@ -255,7 +283,7 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
         {
             std::unique_lock lock(stateMutex);
             sendReady.wait_until(lock, stop, nextSend, [this] {
-                return startRequested || !deathChanges.empty() || !hpChanges.empty() || !pickupRequests.empty() ||
+                return startRequested || !pauseVotes.empty() || !deathChanges.empty() || !hpChanges.empty() || !pickupRequests.empty() ||
                     scorePending || pendingBossHits > 0 || bossHpTestRequested || !outgoingShots.empty();
             });
             if (stop.stop_requested())
@@ -264,6 +292,11 @@ void ClientNetwork::SendLoop(std::stop_token stop, SOCKET connectedSocket)
             {
                 packet = Protocol::SerializePacket(Protocol::StartRequestPacket{Protocol::StartRequestType});
                 startRequested = false;
+            }
+            else if (!pauseVotes.empty())
+            {
+                packet = Protocol::SerializePacket(Protocol::MakePauseVotePacket(pauseVotes.front()));
+                pauseVotes.pop();
             }
             else if (!deathChanges.empty())
             {
@@ -360,6 +393,9 @@ void ClientNetwork::Disconnect()
         localDeath = -1;
         deathChanges = {};
         respawnUpdates = {};
+        pauseStatus = {};
+        pauseVotes = {};
+        pauseUpdates = {};
         bossPosition = {};
         pendingBossHits = 0;
         outgoingShots = {};
@@ -385,7 +421,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
         Protocol::ScorePacketSize, Protocol::ItemSpawnPacketSize,
         Protocol::ItemPickedUpPacketSize, Protocol::HpPacketSize, Protocol::BossPositionPacketSize,
         Protocol::PlayerShotPacketSize, Protocol::DeathPacketSize,
-        Protocol::RespawnPacketSize})> packet{}; // 최대 수신 패킷 버퍼
+        Protocol::RespawnPacketSize, Protocol::PauseStatePacketSize})> packet{}; // 최대 수신 패킷 버퍼
     int filled = 0;
     int expected = 1; // 첫 바이트의 타입 선행 수신
     while (!stop.stop_requested())
@@ -415,6 +451,7 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             case Protocol::PlayerShotType: expected = Protocol::PlayerShotPacketSize; break;
             case Protocol::PlayerDeathType: expected = Protocol::DeathPacketSize; break;
             case Protocol::PlayerRespawnType: expected = Protocol::RespawnPacketSize; break;
+            case Protocol::PauseStateType: expected = Protocol::PauseStatePacketSize; break;
             default:
                 shutdown(connectedSocket, SD_BOTH);
                 PostMessageW(window_, ConnectionLostMessage, 0, 0);
@@ -548,6 +585,20 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
                 respawnUpdates.push(state);
             }
             PostMessageW(window_, RespawnChangedMessage, 0, 0);
+        }
+        else if (packet[0] == Protocol::PauseStateType)
+        {
+            Protocol::PauseStatePacket statePacket{};
+            std::copy_n(packet.begin(), statePacket.size(), statePacket.begin());
+            Protocol::PauseStatus status;
+            if (!Protocol::ReadPauseState(statePacket, status))
+                break;
+            {
+                std::lock_guard lock(stateMutex);
+                pauseStatus = status;
+                pauseUpdates.push({status, std::chrono::steady_clock::now()});
+            }
+            PostMessageW(window_, PauseChangedMessage, 0, 0);
         }
         filled = 0;
         expected = 1;

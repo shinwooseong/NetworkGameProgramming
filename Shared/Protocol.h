@@ -16,8 +16,16 @@ namespace Protocol
     constexpr std::uint8_t PlayerScoreType =    5; // 플레이어 점수 메시지 번호
     constexpr std::uint8_t ItemSpawnType =      6; // 서버의 공통 아이템 생성 메시지 번호
     constexpr std::uint8_t ItemPickupRequestType = 7; // 클라이언트의 아이템 획득 요청 번호
-    constexpr std::uint8_t ItemPickedUpType =    8; // 서버의 아이템 획득 확정 번호
-    constexpr std::uint8_t PlayerHpType =        9; // 플레이어 현재 체력 메시지 번호
+    constexpr std::uint8_t ItemPickedUpType =   8; // 서버의 아이템 획득 확정 번호
+    constexpr std::uint8_t PlayerHpType =       9; // 플레이어 현재 체력 메시지 번호
+	constexpr std::uint8_t BossPositionType =   10;   // 보스 좌표 메시지 번호
+	constexpr std::uint8_t BossHitReportType =  11;  // 보스 명중 보고 메시지 번호
+    constexpr std::uint8_t BossHpTestRequestType = 12;
+    constexpr std::uint8_t PlayerShotType =     13;
+    constexpr std::uint8_t PlayerDeathType =    14; // 플레이어 사망 여부 메시지 번호
+    constexpr std::uint8_t PlayerRespawnType =  15; // 부활 대기 시간과 복귀 상태 메시지 번호    
+    constexpr std::uint8_t PauseVoteRequestType = 16;
+    constexpr std::uint8_t PauseStateType = 17;
 
     enum LobbyField : int
     {
@@ -44,13 +52,6 @@ namespace Protocol
     };
     using PositionPacket = std::array<std::uint8_t, PositionPacketSize>;
 
-	constexpr std::uint8_t BossPositionType = 10;   // 보스 좌표 메시지 번호
-	constexpr std::uint8_t BossHitReportType = 11;  // 보스 명중 보고 메시지 번호
-
-    constexpr std::uint8_t BossHpTestRequestType = 12;
-    constexpr std::uint8_t PlayerShotType = 13;
-    constexpr std::uint8_t PlayerDeathType = 14; // 플레이어 사망 여부 메시지 번호
-    constexpr std::uint8_t PlayerRespawnType = 15; // 부활 대기 시간과 복귀 상태 메시지 번호
     constexpr int PlayerShotPacketSize = 9;
     using PlayerShotPacket = std::array<std::uint8_t, PlayerShotPacketSize>;
     constexpr int BossHitReportPacketSize = 2;
@@ -133,6 +134,21 @@ namespace Protocol
         RespawnPacketSize = RespawnY + 4 // 전체 패킷 크기 18바이트
     };
     using RespawnPacket = std::array<std::uint8_t, RespawnPacketSize>;
+
+    enum class PauseAction : std::uint8_t { Pause = 1, Resume = 2 };
+    enum class PauseState : std::uint8_t { Running, PausePending, Paused, ResumePending };
+    enum PauseVoteField : int
+    {
+        PauseVoteType = 0, PauseVoteId, PauseVoteAction = PauseVoteId + 4,
+        PauseVotePacketSize
+    };
+    enum PauseStatusField : int
+    {
+        PauseStatusType = 0, PauseStatusId, PauseStatusState = PauseStatusId + 4,
+        PauseStatusRequester, PauseStatusMask, PauseStatePacketSize
+    };
+    using PauseVotePacket = std::array<std::uint8_t, PauseVotePacketSize>;
+    using PauseStatePacket = std::array<std::uint8_t, PauseStatePacketSize>;
 
     inline void WriteFloat(std::uint8_t* destination, float value)
     {
@@ -589,6 +605,61 @@ namespace Protocol
             !std::isfinite(x) || !std::isfinite(y) || x < 0 || x > GAME_WIDTH || y < 0 || y > GAME_HEIGHT)
             return false;
         state = {packet[RespawnPlayerNumber], static_cast<int>(seconds), static_cast<int>(hp), x, y};
+        return true;
+    }
+
+    struct PauseVoteRequest
+    {
+        std::uint32_t requestId = 0;
+        PauseAction action = PauseAction::Pause;
+    };
+    struct PauseStatus
+    {
+        std::uint32_t requestId = 0;
+        PauseState state = PauseState::Running;
+        std::uint8_t requester = 0;
+        std::uint8_t agreedMask = 0;
+    };
+    inline PauseVotePacket MakePauseVotePacket(const PauseVoteRequest& vote)
+    {
+        PauseVotePacket packet{};
+        packet[PauseVoteType] = PauseVoteRequestType;
+        for (int i = 0; i < 4; ++i)
+            packet[PauseVoteId + i] = static_cast<std::uint8_t>(vote.requestId >> (24 - i * 8));
+        packet[PauseVoteAction] = static_cast<std::uint8_t>(vote.action);
+        return packet;
+    }
+    inline bool ReadPauseVote(const PauseVotePacket& packet, PauseVoteRequest& vote)
+    {
+        if (packet[PauseVoteType] != PauseVoteRequestType || packet[PauseVoteAction] < 1 || packet[PauseVoteAction] > 2)
+            return false;
+        std::uint32_t id = 0;
+        for (int i = 0; i < 4; ++i) id = (id << 8) | packet[PauseVoteId + i];
+        vote = { id, static_cast<PauseAction>(packet[PauseVoteAction]) };
+        return true;
+    }
+    inline PauseStatePacket MakePauseStatePacket(const PauseStatus& status)
+    {
+        PauseStatePacket packet{};
+        packet[PauseStatusType] = PauseStateType;
+        for (int i = 0; i < 4; ++i)
+            packet[PauseStatusId + i] = static_cast<std::uint8_t>(status.requestId >> (24 - i * 8));
+        packet[PauseStatusState] = static_cast<std::uint8_t>(status.state);
+        packet[PauseStatusRequester] = status.requester;
+        packet[PauseStatusMask] = status.agreedMask;
+        return packet;
+    }
+    inline bool ReadPauseState(const PauseStatePacket& packet, PauseStatus& status)
+    {
+        if (packet[PauseStatusType] != PauseStateType || packet[PauseStatusState] > 3 ||
+            packet[PauseStatusRequester] > MAX_PLAYERS || packet[PauseStatusMask] > 3)
+            return false;
+        std::uint32_t id = 0;
+        for (int i = 0; i < 4; ++i) id = (id << 8) | packet[PauseStatusId + i];
+        const auto state = static_cast<PauseState>(packet[PauseStatusState]);
+        if (state != PauseState::Running && (id == 0 || packet[PauseStatusRequester] == 0))
+            return false;
+        status = { id, state, packet[PauseStatusRequester], packet[PauseStatusMask] };
         return true;
     }
 }

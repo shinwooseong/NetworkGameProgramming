@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <queue>
+#include <chrono>
 #include "../Shared/Protocol.h"
 #pragma comment(lib, "ws2_32")
 
@@ -26,6 +27,7 @@ public:
     static constexpr UINT PlayerShotMessage = WM_APP + 10;
     static constexpr UINT DeathChangedMessage = WM_APP + 11; // 플레이어 사망 상태 알림
     static constexpr UINT RespawnChangedMessage = WM_APP + 12; // 부활 시간과 복귀 상태 알림
+    static constexpr UINT PauseChangedMessage = WM_APP + 13; // 상호 동의 일시정지 상태 알림
     ClientNetwork() = default;
     ~ClientNetwork();
 
@@ -34,6 +36,8 @@ public:
 
     bool Connect(const char* ipv4, unsigned short port, HWND window = nullptr);
     bool RequestStart();
+    bool RequestPauseVote();
+    bool PopPauseState(Protocol::PauseStatus& status, std::chrono::steady_clock::time_point& receivedAt);
     void SetLocalPosition(float x, float y);
     void StopPositionUpdates();
 
@@ -86,6 +90,14 @@ private:
     int localDeath = -1;
     std::queue<bool> deathChanges;
     std::queue<Protocol::PlayerRespawn> respawnUpdates;
+    Protocol::PauseStatus pauseStatus{};
+    std::queue<Protocol::PauseVoteRequest> pauseVotes;
+    struct PauseUpdate
+    {
+        Protocol::PauseStatus status;
+        std::chrono::steady_clock::time_point receivedAt;
+    };
+    std::queue<PauseUpdate> pauseUpdates;
 
 
 	int pendingBossHits = 0;    // 보스 명중 보고 횟수

@@ -64,4 +64,5 @@ public:
     void DrawScores(HDC dc, int player1Score, int player2Score,
         int player1Hp, int player2Hp);
     void DrawSpectator(HDC dc, int width, int height, int remainingSeconds);
+    void DrawPauseRequest(HDC dc, int width, int height, const wchar_t* text);
 };
