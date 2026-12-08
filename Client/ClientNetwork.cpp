@@ -703,7 +703,8 @@ void ClientNetwork::ReceiveLoop(std::stop_token stop, SOCKET connectedSocket)
             Protocol::LobbyReturnState state;
             if (!Protocol::ReadLobbyReturnState(statePacket, state))
                 break;
-            PostMessageW(window_, LobbyReturnMessage, state.returnedMask, state.ready ? 1 : 0);
+            const LPARAM flags = (state.ready ? 1 : 0) | (state.opponentLeft ? 2 : 0);
+            PostMessageW(window_, LobbyReturnMessage, state.returnedMask, flags);
         }
         filled = 0;
         expected = 1;

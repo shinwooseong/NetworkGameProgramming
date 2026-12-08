@@ -939,12 +939,25 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
 
     case ClientNetwork::LobbyReturnMessage:
     {
-        lobbyReady = lParam != 0;
-        if (myPlayerNumber >= 1 && myPlayerNumber <= 2 &&
-            (wParam & (WPARAM{1} << (myPlayerNumber - 1))) != 0 && (bGameStart || bGameOver))
+        lobbyReady = (lParam & 1) != 0;
+        const bool opponentLeft = (lParam & 2) != 0;
+        const bool shouldReturn =
+            myPlayerNumber >= 1 && myPlayerNumber <= 2 &&
+            (wParam & (WPARAM{1} << (myPlayerNumber - 1))) != 0 &&
+            (bGameStart || bGameOver);
+
+        if (shouldReturn)
             enterLobby();
+
         InvalidateRect(hWnd, nullptr, FALSE);
-        break;
+        if (shouldReturn && opponentLeft)
+        {
+            MessageBoxW(hWnd,
+                L"상대 플레이어가 나갔습니다. 대기실로 돌아갑니다.",
+                L"경기 종료", MB_OK | MB_ICONINFORMATION);
+        }
+
+        return 0;
     }
 
     case ClientNetwork::RoomFullMessage:

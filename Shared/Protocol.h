@@ -32,23 +32,27 @@ namespace Protocol
     constexpr std::uint8_t RoomFullType = 21; // 정원 초과 알림
     enum LobbyReturnField : int
     {
-        ReturnStateType = 0, ReturnedMask, LobbyReady, LobbyReturnStatePacketSize
+        ReturnStateType = 0, ReturnedMask, LobbyReady, OpponentLeft, LobbyReturnStatePacketSize
     };
     using LobbyReturnStatePacket = std::array<std::uint8_t, LobbyReturnStatePacketSize>;
     struct LobbyReturnState
     {
         std::uint8_t returnedMask = 0;
         bool ready = true;
+        bool opponentLeft = false;
     };
     inline LobbyReturnStatePacket MakeLobbyReturnStatePacket(const LobbyReturnState& state)
     {
-        return {LobbyReturnStateType, state.returnedMask, static_cast<std::uint8_t>(state.ready ? 1 : 0)};
+        return {LobbyReturnStateType, state.returnedMask,
+            static_cast<std::uint8_t>(state.ready),
+            static_cast<std::uint8_t>(state.opponentLeft)};
     }
     inline bool ReadLobbyReturnState(const LobbyReturnStatePacket& packet, LobbyReturnState& state)
     {
-        if (packet[ReturnStateType] != LobbyReturnStateType || packet[ReturnedMask] > 3 || packet[LobbyReady] > 1)
+        if (packet[ReturnStateType] != LobbyReturnStateType ||
+            packet[ReturnedMask] > 3 || packet[LobbyReady] > 1 || packet[OpponentLeft] > 1)
             return false;
-        state = {packet[ReturnedMask], packet[LobbyReady] != 0};
+        state = {packet[ReturnedMask], packet[LobbyReady] != 0, packet[OpponentLeft] != 0};
         return true;
     }
 

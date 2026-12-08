@@ -443,9 +443,9 @@ void QueuePlayerScore(const std::array<std::shared_ptr<ClientSession>, 2>& sessi
 }
 
 void QueueLobbyReturnState(const std::array<std::shared_ptr<ClientSession>, MAX_PLAYERS>& sessions,
-    SendCommandQueue& sendQueue, std::uint8_t mask, bool ready)
+    SendCommandQueue& sendQueue, std::uint8_t mask, bool ready, bool opponentLeft = false)
 {
-    const auto packet = Protocol::MakeLobbyReturnStatePacket({mask, ready});
+    const auto packet = Protocol::MakeLobbyReturnStatePacket({mask, ready, opponentLeft});
     for (const auto& session : sessions)
         if (session)
             sendQueue.Push({session, Protocol::SerializePacket(packet)});
@@ -950,9 +950,11 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
             continue;
 
         case CommandType::Disconnected:
+        {
             if (sessions[slot] != command.session)
                 continue; // 현재 슬롯과 일치하지 않는 이탈 명령 제외
 
+            const bool interruptedRound = gameStarted && bossWorld.enemy.hp > 0;
             if (PauseControl::IsPaused(pauseStatus.state))
                 resumeClocks(Clock::now());
             pauseStatus = {};
@@ -982,8 +984,25 @@ void GameLoop(std::stop_token stop, GameCommandQueue& gameQueue, SendCommandQueu
                 const int otherSlot = 1 - slot; // 상대 슬롯 인덱스 계산
                 hostPlayerNumber = sessions[otherSlot] ? otherSlot + 1 : 0; // 방장 이전 또는 해제
             }
+            if (interruptedRound)
+            {
+                gameStarted = false;
+                resetRound();
+                returnedMask = 0;
+                for (int i = 0; i < MAX_PLAYERS; ++i)
+                {
+                    if (sessions[i])
+                        returnedMask |= static_cast<std::uint8_t>(1u << i);
+                }
+
+                QueueLobbyState(sessions, hostPlayerNumber, sendQueue);
+                QueueLobbyReturnState(sessions, sendQueue, returnedMask, true, true);
+                continue;
+            }
+
             std::printf("[GameLoop] Slot %d 접속 종료\n", command.slot + 1);
             break;
+        }
         }
 
         std::printf("[Lobby] P1:%c P2:%c 방장: P%d\n",
