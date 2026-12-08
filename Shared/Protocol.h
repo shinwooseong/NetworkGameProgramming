@@ -30,6 +30,7 @@ namespace Protocol
     constexpr std::uint8_t ReturnLobbyRequestType = 19; // 결과 화면의 메인화면 복귀 요청
     constexpr std::uint8_t LobbyReturnStateType = 20; // 복귀 인원과 새 게임 준비 상태
     constexpr std::uint8_t RoomFullType = 21; // 정원 초과 알림
+
     enum LobbyReturnField : int
     {
         ReturnStateType = 0, ReturnedMask, LobbyReady, OpponentLeft, LobbyReturnStatePacketSize

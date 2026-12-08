@@ -70,6 +70,32 @@ int main()
         std::jthread receiveThread(ReceiveLoop, listen_sock, std::ref(gameQueue));
 
         std::cout << "Press Enter to stop the server." << std::endl;
+        char hostname[256]{};
+        addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        addrinfo* addresses = nullptr;
+        bool foundAddress = false;
+        if (gethostname(hostname, sizeof(hostname)) == 0 &&
+            getaddrinfo(hostname, nullptr, &hints, &addresses) == 0)
+        {
+            for (const addrinfo* entry = addresses; entry; entry = entry->ai_next)
+            {
+                const auto* address = reinterpret_cast<const sockaddr_in*>(entry->ai_addr);
+                if ((ntohl(address->sin_addr.s_addr) >> 24) == 127)
+                    continue;
+                char ip[INET_ADDRSTRLEN]{};
+                if (InetNtopA(AF_INET, &address->sin_addr, ip, sizeof(ip)))
+                {
+                    std::cout << "Server IP: " << ip << ":" << SERVERPORT << std::endl;
+                    foundAddress = true;
+                }
+            }
+            freeaddrinfo(addresses);
+        }
+        if (!foundAddress)
+            std::cout << "Server IP: unavailable" << std::endl;
+        std::cout << "Local connection: 127.0.0.1:" << SERVERPORT << std::endl;
         std::cin.get();
         receiveThread.request_stop();
         receiveThread.join();
