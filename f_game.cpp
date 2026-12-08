@@ -17,6 +17,7 @@
 #pragma comment(lib, "msimg32.lib")
 #pragma comment(lib, "winmm.lib")
 
+#define IP_ADDRESS "192.168.1.100"
 
 const float OBJECT_MOVE_RATIO = 17.0f / 31.0f;
 
@@ -102,7 +103,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
 	// 11.11
 	ClientNetwork network;
 	SetWindowLongPtrW(hWnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&network));
-	if (network.Connect("127.0.0.1", 9000, hWnd))
+	if (network.Connect(IP_ADDRESS, 9000, hWnd))
 	{
 		OutputDebugStringW(L"[TCP 클라이언트] TCP 연결 성공\n");
 	}
@@ -1455,7 +1456,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam)
             {
                 auto* network = reinterpret_cast<ClientNetwork*>(GetWindowLongPtrW(hWnd, GWLP_USERDATA));
                 if (network)
-                    network->Connect("127.0.0.1", 9000, hWnd);
+                    network->Connect(IP_ADDRESS, 9000, hWnd);
             }
             else
                 KillTimer(hWnd, 4);
